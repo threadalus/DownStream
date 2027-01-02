@@ -79,7 +79,6 @@ body { background: var(--bg); }
     --scrim: light-dark(#888, #000);
   }
   .material { background: var(--elevated); -webkit-backdrop-filter: none; backdrop-filter: none; }
-  .app :is(.count, .flag.neutral, .air .time) { background: #171717; -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 4; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 2px; padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px)); background: var(--elevated); border-top: 1px solid var(--sep); }
@@ -398,8 +397,7 @@ dialog[open]::backdrop { background: var(--scrim); }
     --ok-fill: #006438; --bad-fill: #a21c17;
   }
   .material, dialog { border-color: var(--sep); }
-  .glyph, .dot, .flag, .search { outline: 1px solid var(--label); }
-  .count, .flag.neutral, .air .time { outline: 1px solid; }
+  .glyph, .dot { outline: 1px solid var(--label); }
   .glyph:not(.ok, .warn, .bad) { color: var(--on-control); }
   .btn, .icon-btn, .field, .switch, .tick, .seg { outline-color: var(--sep); }
   .switch:checked::after { background: var(--on-control); }

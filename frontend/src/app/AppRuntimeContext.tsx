@@ -266,7 +266,6 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     onChange: (next) => {
       cachedSyncState = next;
     },
-    onSyncLog: (log) => { queryClient.setQueryData(queryKeys.syncLog, log); },
     onComplete: () => {
       void invalidateQueriesSafely(queryClient, signInLock, { refetchType: 'active', predicate: (q) => isSyncRefreshKey(q.queryKey) });
     },

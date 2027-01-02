@@ -15,7 +15,6 @@ export type SyncListener = (state: SyncState) => void;
 
 export interface SyncControllerOptions {
   session: SessionController;
-  getTurn?: () => number;
   onAnnounce?: (message: string) => void;
   onChange?: (state: SyncState) => void;
   onSyncLog?: (log: SyncLogPayload) => void;
@@ -35,7 +34,6 @@ export interface SyncController {
 
 export function createSyncController(options: SyncControllerOptions): SyncController {
   const { session } = options;
-  const getTurn = options.getTurn ?? (() => 0);
 
   let checking: Promise<void> | null = null;
   let syncing = false;
@@ -162,7 +160,6 @@ export function createSyncController(options: SyncControllerOptions): SyncContro
       return;
     }
     const gen = session.getGeneration();
-    const visit = getTurn();
     const myClearTurn = clearTurn;
     err = '';
     syncPosting = true;
@@ -208,7 +205,7 @@ export function createSyncController(options: SyncControllerOptions): SyncContro
     if (log !== null) {
       applySyncLog(log, mine, gen);
     }
-    const sameVisit = visit === getTurn() && myClearTurn === clearTurn;
+    const sameVisit = myClearTurn === clearTurn;
     if (!syncing && error !== null && sameVisit) {
       err = error.message;
     }

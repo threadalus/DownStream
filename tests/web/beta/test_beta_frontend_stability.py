@@ -525,7 +525,7 @@ def test_stale_async_modals_and_timers_do_not_leak_after_route_leave(downstream,
         dialog.get_by_role("button", name="Close").click()
     expect(dialog).to_be_hidden()
     held_ref[0].fulfill(json={"log": "late trace"})
-    assert page.locator("dialog.sheet pre").text_content() == "Loading…", "Closed sheet was mutated by late response"
+    expect(page.locator("dialog.sheet")).to_have_count(0)
     assert not errors, f"Closing showReference mid-flight threw: {errors}"
 
     error_ref.click()

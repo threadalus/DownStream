@@ -16,7 +16,6 @@ export type QualityStep = ConfigQualityStep;
 export type DownloadProfileConfig = ConfigDownloadProfile;
 export type QualityLadder = ConfigQualityLadder;
 export type ScoringRule = ConfigScoringRule;
-export type SeriesConfigEntry = ConfigSeriesEntry;
 export interface MovieOption { tmdbId: number; title: string }
 export interface ProfilePreviewInput { readonly episodeIds?: readonly number[]; readonly tmdb?: number; readonly ladder: QualityLadder; readonly scoring_rules: ScoringRule[] }
 

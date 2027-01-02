@@ -1,15 +1,3 @@
-[data-screen~="home"] {
-  /* Styled in library.css */
-}
-
-[data-screen~="series"] {
-  /* Styled in library.css */
-}
-
-[data-screen~="inbox"] {
-  /* Inbox redirects to the notifications bell. */
-}
-
 [data-screen~="detail"] {
   /* A series' screens (#451): hero, episodes and upgrades (#497). */
   [data-k="health"] > .group { margin-top: var(--s6); }
@@ -264,10 +252,6 @@
   :is([data-found], [data-setup]) > .fnote { margin-top: var(--s3); } [data-found] > .empty { padding-block: var(--s5); }
 }
 
-[data-screen~="schedule"] {
-  /* Styled in schedule-setup.css */
-}
-
 [data-screen~="downloads"] {
   /* Downloads (#452): active/paused jobs, live tracks, idle collapse, history filters, inline logs, leftovers. */
   .jobs { display: grid; gap: var(--s4); }
@@ -337,7 +321,6 @@
 }
 
 [data-screen~="catchup"] {
-  /* Catch-Up (#461), loaded with its screen: catchup.js */
   /* Aired: a pill-shaped select whose caret, drawn in --label-2, follows the theme */
   .filter { display: flex; margin: calc(-1 * var(--s2)) 0 var(--s5); padding: 0; align-items: center; gap: var(--s3); }
   .filter select.field { appearance: none; flex: none; width: auto; padding: 0 var(--s8) 0 var(--s4); border-radius: 999px; box-shadow: none; background-color: var(--control-2);
@@ -394,7 +377,6 @@
 }
 
 [data-screen~="stats"] {
-  /* Stats (#461), loaded with its screen: stats.js */
   .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--sep); }
   .kpis > .kpi { padding: var(--s4); border-radius: 0; background: var(--surface); }  /* a grid, not a list: no first and last row corners */
   .kpis .kpi:last-child:nth-child(odd) { grid-column: 1 / -1; }
@@ -471,7 +453,6 @@
 }
 
 [data-screen~="services"] {
-  /* Services (#453): what only Services draws. Service cards (.svc-grid, .svc) stay in app.css for Devices too. */
   .proxies { margin-bottom: var(--s4); }
   .msg { padding: var(--s4); font-weight: 600; white-space: pre-line; }
   .signin .fcell { gap: var(--s4); padding-top: var(--s4); }
@@ -480,7 +461,6 @@
 }
 
 [data-screen~="devices"] {
-  /* Devices (#462), loaded with its screen: devices.js. Only what the kit doesn't draw */
   label.btn { cursor: pointer; }  /* Add Device: a file input inside its button */
   label.btn:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 6px var(--focus-halo); }
   .btn.off { cursor: default; background: var(--control-2); color: var(--label-3); pointer-events: none; }
@@ -522,7 +502,6 @@
 }
 
 [data-screen~="settings"] {
-  /* Settings (#453): the floating Save bar and Sign Out spacing. .two stays in app.css for other two-column screens. */
   .settings .out { margin-top: var(--s7); }
   .savebar { position: sticky; z-index: 3; bottom: var(--s3); display: flex; justify-content: flex-end; margin-top: var(--s6); pointer-events: none; }
   .savebar .btn { pointer-events: auto; min-width: 140px; box-shadow: 0 10px 28px -8px oklch(0 0 0 / 0.35); }
@@ -673,7 +652,6 @@
 
 /* Display preference overrides must win over scoped [data-screen] rules */
 @media (prefers-reduced-transparency: reduce) {
-  .app[data-screen] :is(.count, .flag.neutral, .air .time),
   .app[data-screen] .stage .sc-in .btn {
     background: #171717;
     -webkit-backdrop-filter: none;

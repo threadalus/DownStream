@@ -549,11 +549,3 @@ export function fmtKV(obj: Record<string, unknown> | null | undefined): string {
     .map(([k, v]) => `${k}: ${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)}`)
     .join('\n');
 }
-
-export {
-  buildTrackOptions,
-  cmpPos,
-  formatEpisodeSpans,
-  parseRangeExpr,
-  type TrackSelection,
-} from '../../ui/trackOptions';

@@ -31,7 +31,7 @@ export { Banner, type BannerProps } from './Banner';
 export { Skeleton, type SkeletonProps } from './Skeleton';
 export { Field, type FieldProps } from './Field';
 export { GoRow, type GoRowProps } from './GoRow';
-export { ProgressBar, type ProgressBarProps, type ProgressVariant } from './ProgressBar';
+export { ProgressBar, type ProgressBarProps } from './ProgressBar';
 export { Badge, type BadgeProps } from './Badge';
 export { FailedScreen, type FailedScreenProps } from './FailedScreen';
 export { Sheet, type SheetProps } from './Sheet';

@@ -13,14 +13,13 @@ import {
   type EpisodeOffer,
   type UpgradeCandidate,
 } from '../../ui/index';
+import { formatEpisodeSpans, parseRangeExpr } from '../../ui/trackOptions';
 import { OnDiskMeta, SeasonQuality, getEpisodeTrailNode } from './SeriesHero';
 import { TrackPickerSheet } from './TrackPickerSheet';
 import {
   due,
   code,
-  formatEpisodeSpans,
   later,
-  parseRangeExpr,
   release,
   replaceNote,
   sameUpgrade,
