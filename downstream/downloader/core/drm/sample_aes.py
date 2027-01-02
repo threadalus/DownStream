@@ -84,19 +84,6 @@ def nal_blocks(length: int) -> list[int]:
     return list(range(NAL_CLEAR_LEADER, length - AES.block_size, NAL_STRIPE))
 
 
-def cbc_decrypt_blocks(data: bytearray, offsets: list[int], key: bytes, iv: bytes) -> None:
-    """Decrypt the 16-byte blocks at `offsets` of `data` in place, as one CBC chain from `iv`."""
-    if not offsets:
-        return
-    mv = memoryview(data)
-    chain = b"".join(mv[at : at + 16] for at in offsets)
-    clear_mv = memoryview(_aes_cbc_decrypt(algorithms.AES(key), iv, chain))
-    pos = 0
-    for at in offsets:
-        mv[at : at + 16] = clear_mv[pos : pos + 16]
-        pos += 16
-
-
 def decrypt_nal(nal: bytes, key: bytes, iv: bytes) -> bytes:
     """A NAL unit with its SAMPLE-AES blocks decrypted; one that is not an encrypted slice comes back as it is."""
     if len(nal) <= NAL_MIN_ENCRYPTED or nal[0] & 0x1F not in (1, 5):
@@ -473,29 +460,6 @@ def es_offset(payload: bytes | bytearray | memoryview) -> int:
     if offset > len(payload):
         raise ValueError("SAMPLE-AES: a PES header runs past its first TS packet")
     return offset
-
-
-def rewrite_video_pes(packets: list[bytearray], indexes: list[int], video: Transform) -> None:
-    """Apply `video` to the elementary stream of the PES in the packets at `indexes`, repacking it when it shrinks."""
-    starts = [payload_start(packets[i]) or 0 for i in indexes]
-    payload = b"".join(bytes(packets[i][start:]) for i, start in zip(indexes, starts, strict=True))
-    offset = es_offset(packets[indexes[0]][starts[0] :])
-    es = payload[offset:]
-    new = video(es)
-    if new == es:
-        return
-    header = bytearray(payload[:offset])
-    if pes_length := (header[4] << 8) | header[5]:
-        header[4:6] = (pes_length + len(new) - len(es)).to_bytes(2, "big")
-    new_payload = bytes(header) + new
-    if len(new_payload) == len(payload):
-        at = 0
-        for i, start in zip(indexes, starts, strict=True):
-            size = TS_PACKET_SIZE - start
-            packets[i][start:] = new_payload[at : at + size]
-            at += size
-    else:
-        repack(packets, indexes, new_payload)
 
 
 def _rewrite_video_pes_at(out: bytearray, mv: memoryview, pieces: list[tuple[int, int]], video: Transform) -> None:

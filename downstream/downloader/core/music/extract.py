@@ -1,8 +1,8 @@
 """Shared, stateless helpers for music services.
 
 These functions consolidate the generic data-shaping logic that music services
-otherwise each duplicate: first-non-empty getters, duration/year/name
-formatting, release-kind classification, and Song -> Music assembly. They take
+otherwise each duplicate: first-non-empty getters, duration formatting,
+release-kind classification, and Song -> Music assembly. They take
 plain data in and return plain data out (no ``self``), so any music service can
 reuse them.
 """
@@ -57,12 +57,6 @@ def first_number(*values: Any) -> float | None:
     return None
 
 
-def year_from_value(value: Any) -> int:
-    """Extract a 4-digit year from ``value``; fall back to 1900 when absent."""
-    match = re.search(r"(?P<year>\d{4})", str(value or ""))
-    return int(match.group("year")) if match else 1900
-
-
 def duration_seconds(value: Any) -> float | None:
     """Coerce a duration to seconds, treating large numbers (>10000) as milliseconds."""
     number = first_number(value)
@@ -84,27 +78,6 @@ def format_duration(value: Any) -> str:
     if hours:
         return f"{hours}:{minutes:02}:{remaining:02}"
     return f"{minutes}:{remaining:02}"
-
-
-def format_names(value: Any, sep: str = ", ") -> str:
-    """Join a list/dict of artist-like entries into a de-duplicated string."""
-    names: list[str] = []
-    values: Any = value
-    if isinstance(values, dict):
-        values = values.get("items") or values.get("artists") or [values]
-    if not isinstance(values, list):
-        values = [values]
-    for item in values:
-        name = first_text(
-            item.get("profile") if isinstance(item, dict) else None,
-            item.get("artist") if isinstance(item, dict) else None,
-            item if isinstance(item, dict) else None,
-            item,
-            default="",
-        )
-        if name and name not in names:
-            names.append(name)
-    return sep.join(names)
 
 
 def classify_release_kind(raw_kind: str, tracks_count: float | None) -> str:

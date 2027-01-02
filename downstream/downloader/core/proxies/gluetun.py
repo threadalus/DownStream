@@ -227,7 +227,6 @@ class Gluetun(Proxy):
         self.auth_password = auth_password
         self.verify_ip = verify_ip
 
-        # Track active containers: {query_key: {"container_name": ..., "port": ..., ...}}
         self.active_containers: dict[str, dict[str, Any]] = {}
 
         self._port_lock = threading.Lock()
@@ -281,8 +280,7 @@ class Gluetun(Proxy):
         query_key = f"{provider_name}:{region}"
         container_name = f"{self.container_prefix}-{provider_name}-{region}"
 
-        container_lock = getattr(self, "_container_lock", None) or contextlib.nullcontext()
-        with container_lock:
+        with self._container_lock:
             if query_key in self.active_containers:
                 container = self.active_containers[query_key]
                 if self.is_container_running(container["container_name"]):
@@ -406,8 +404,7 @@ class Gluetun(Proxy):
 
     def cleanup(self) -> None:
         """Stop and remove all managed Gluetun containers and unregister this instance."""
-        container_lock = getattr(self, "_container_lock", None) or contextlib.nullcontext()
-        with container_lock:
+        with self._container_lock:
             container_count = len(self.active_containers)
 
             if container_count > 0:
