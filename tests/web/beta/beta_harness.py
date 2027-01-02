@@ -1142,11 +1142,7 @@ def offsite(page, server, **settings):
     )
 
 
-DROPPED_BY_THE_SERVER = {
-    ("settings", "downloader_temp_dir"),  # check_settings drops it on every save (web.py)
-    ("settings", "spoiler_free"),
-    ("series", 900001, "spoiler_free"),
-}
+DROPPED_BY_THE_SERVER = {("settings", "downloader_temp_dir")}  # check_settings drops it on every save (web.py)
 
 
 def rich(data: Path) -> dict:
@@ -1170,7 +1166,6 @@ def rich(data: Path) -> dict:
             "audio_accept": "en, fr",
             "download_from": "01:00",
             "download_to": "07:00",
-            "spoiler_free": True,
             "downloader_temp_dir": "/tmp/downloader",
         }
     )
@@ -1187,7 +1182,6 @@ def rich(data: Path) -> dict:
                 "--quality": "2160",
                 "--proxy": "http://user:secret@proxy.example.com:8080",
             },
-            "spoiler_free": False,
             "fallback": {
                 "service": "DSNP",
                 "title": "https://disneyplus.com/series/harbor-lights",

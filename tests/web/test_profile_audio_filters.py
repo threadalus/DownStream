@@ -379,7 +379,9 @@ def test_a_season_estimate_chooses_main_audio_over_commentary() -> None:
     quality = {"sample_parts": profiles.sample_parts(parts)}
     assert "Commentary" not in str(quality)
     row = {"service": "ATVP", "status": "found", "seasons": {"1": {"quality": quality}}}
-    winners = availability.recompute_availability_view([row], ladder=ladder_for(), show={}, config=config_for())["winners"]
+    winners = availability.recompute_availability_view([row], ladder=ladder_for(), show={}, config=config_for())[
+        "winners"
+    ]
     estimate = winners["1"]["estimate"]
     assert estimate["options"]["abitrate"] == 384
     assert estimate == profiles.select(ladder_for(), "ATVP", parts).public()

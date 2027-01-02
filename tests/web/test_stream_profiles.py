@@ -184,7 +184,9 @@ def test_season_estimate_uses_same_policy_and_rescores_cached_evidence():
     ]
 
     def winner():
-        return availability.recompute_availability_view(rows, ladder=sync.ladder_of({}, cfg), show={}, config=cfg)["winners"]["1"]
+        return availability.recompute_availability_view(rows, ladder=sync.ladder_of({}, cfg), show={}, config=cfg)[
+            "winners"
+        ]["1"]
 
     assert winner()["service"] == "AMZN"
     assert winner()["estimate"]["score"] == 1225
