@@ -11,6 +11,7 @@ import gzip
 import hmac
 import json
 import logging
+import threading
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -1049,6 +1050,7 @@ def test_unrelated_hd_manifest_failures_still_raise() -> None:
 def msl_client_for(session: object) -> MslClient:
     client = object.__new__(MslClient)
     client.session = session
+    client._lock = threading.RLock()
     client._create_message = lambda application_data, user_auth: "message"
     return client
 

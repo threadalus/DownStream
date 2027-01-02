@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -99,6 +100,7 @@ def saved_pairing_service(
     service._api.params = lambda extra=None: dict(extra) if extra else {}
     service.config = {"session_file": str(session_path), "device": {}}
     service._session_cache = {}
+    service._session_cache_lock = threading.Lock()
     service._pair_interactively = lambda: pytest.fail("saved pairing fallback must not create a device")
     return service, session_path
 

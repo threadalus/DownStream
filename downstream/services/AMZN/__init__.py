@@ -1059,8 +1059,7 @@ class AMZN(Service):
         return require_string(profile.get("profileId"), "playback profile ID")
 
     def _tv_actor_token(self, *, force_refresh: bool = False, rejected_token: str | None = None) -> str:
-        lock = self.__dict__.setdefault("_tv_auth_lock", threading.Lock())
-        with lock:
+        with self._tv_auth_lock:
             tv = self._tv_session
             if tv is None:
                 raise RuntimeError("Amazon paired TV playback is unavailable")

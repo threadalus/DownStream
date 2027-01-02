@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 from collections.abc import Callable
 from typing import Any
@@ -80,6 +81,7 @@ def make_service(*responses: FakeResponse) -> AMZN:
     service.device_id = "device-id"
     service.marketplace_id = "marketplace-id"
     service.ctx = SimpleNamespace(obj=SimpleNamespace(cdm=None))
+    service._tv_auth_lock = threading.Lock()
     return service
 
 
