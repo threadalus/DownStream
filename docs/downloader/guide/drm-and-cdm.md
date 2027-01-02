@@ -130,7 +130,7 @@ The `wvd` command group manages `.wvd` files.
 === "Add an existing device"
 
     ```console
-    $ downstream wvd add ./nexus_6p.wvd
+    $ downstream-dl wvd add ./nexus_6p.wvd
     ```
 
     downstream validates the file and moves it into the WVDs directory. You can add
@@ -139,7 +139,7 @@ The `wvd` command group manages `.wvd` files.
 === "Inspect a device"
 
     ```console
-    $ downstream wvd parse nexus_6p
+    $ downstream-dl wvd parse nexus_6p
     ```
 
     Prints the System ID, Security Level, Type, Flags, and whether a Private Key,
@@ -149,7 +149,7 @@ The `wvd` command group manages `.wvd` files.
 === "Create from raw material"
 
     ```console
-    $ downstream wvd new "Nexus 6P" ./private_key.pem ./client_id.bin ./vmp.bin -t ANDROID -l 3
+    $ downstream-dl wvd new "Nexus 6P" ./private_key.pem ./client_id.bin ./vmp.bin -t ANDROID -l 3
     ```
 
     Builds a `.wvd` from a PEM private key, a Client ID blob, and an optional
@@ -160,8 +160,8 @@ The `wvd` command group manages `.wvd` files.
 === "Delete / dump"
 
     ```console
-    $ downstream wvd delete nexus_6p
-    $ downstream wvd dump nexus_6p ./out
+    $ downstream-dl wvd delete nexus_6p
+    $ downstream-dl wvd dump nexus_6p ./out
     ```
 
     `delete` removes a device (with a confirmation prompt). `dump` extracts a
@@ -183,14 +183,14 @@ The `prd` command group creates and maintains `.prd` files.
 === "Create a new device"
 
     ```console
-    $ downstream prd new ./zgpriv.dat ./bgroupcert.dat
+    $ downstream-dl prd new ./zgpriv.dat ./bgroupcert.dat
     ```
 
     Provision a new device from a group key and group certificate. You can instead
     point at a single folder that contains `zgpriv.dat` and `bgroupcert.dat`:
 
     ```console
-    $ downstream prd new ./device_folder/
+    $ downstream-dl prd new ./device_folder/
     ```
 
     downstream makes a fresh leaf certificate. The device goes into the folder that
@@ -200,7 +200,7 @@ The `prd` command group creates and maintains `.prd` files.
 === "Reprovision"
 
     ```console
-    $ downstream prd reprovision ./data/PRDs/mydevice.prd
+    $ downstream-dl prd reprovision ./data/PRDs/mydevice.prd
     ```
 
     Regenerates the leaf certificate and encryption/signing keys of an existing
@@ -210,7 +210,7 @@ The `prd` command group creates and maintains `.prd` files.
 === "Test against Microsoft's demo server"
 
     ```console
-    $ downstream prd test ./data/PRDs/mydevice.prd -sl 2000 -c aesctr
+    $ downstream-dl prd test ./data/PRDs/mydevice.prd -sl 2000 -c aesctr
     ```
 
     Runs a full challenge/licence/keys cycle against Microsoft's public PlayReady
@@ -221,8 +221,8 @@ The `prd` command group creates and maintains `.prd` files.
 === "Export / inspect"
 
     ```console
-    $ downstream prd export ./data/PRDs/mydevice.prd -o ./out
-    $ downstream prd inspect -d ./data/PRDs/mydevice.prd
+    $ downstream-dl prd export ./data/PRDs/mydevice.prd -o ./out
+    $ downstream-dl prd inspect -d ./data/PRDs/mydevice.prd
     ```
 
     `export` writes the group key and group certificate of a device into a folder.
@@ -590,7 +590,7 @@ downstream-dl dl --skip-dl --all-drm --export EXAMPLE 81234567
       licenses with the second system.
     - An HLS playlist with only FairPlay key tags, for a service that defines the FairPlay
       route: the DRM system of the track's `drm_preference`, else of the configured CDM, licenses it.
-    - A remote session that the server CDM licenses, and `downstream import`. downstream
+    - A remote session that the server CDM licenses, and `downstream-dl import`. downstream
       shows a warning and ignores the flag.
     - A remote CDM that stores content keys can answer without a challenge to the service.
 
@@ -645,7 +645,7 @@ downstream therefore resolves each key ID in this order before ever contacting a
 licence server:
 
 1. The content keys that a remote server gives over `--remote`, or that an export holds
-   for `downstream import`.
+   for `downstream-dl import`.
 2. The content keys that the run already holds: from the service, or from an earlier track.
 3. Your configured [key vaults](vaults.md).
 4. Only if still missing, a licence from the CDM.

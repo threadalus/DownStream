@@ -1,6 +1,6 @@
 # CLI Reference
 
-A complete reference for every `downstream` command, subcommand, and flag. This page groups the commands by purpose:
+A complete reference for every `downstream-dl` command, subcommand, and flag. This page groups the commands by purpose:
 
 - **[`dl`](#dl)**: the download pipeline (the command you use most).
 - **[`search`](#search)**: find titles on a service.
@@ -10,20 +10,21 @@ A complete reference for every `downstream` command, subcommand, and flag. This 
 - **[`kv`](#kv)**: Key Vault operations.
 - **[`wvd`](#wvd)**, **[`prd`](#prd)**: Widevine / PlayReady device management.
 - **[`serve`](#serve)**: operate the local CDM and REST API server.
+- **[`tunnel-test`](#tunnel-test)**: check `--local-proxy` before a `--remote` run.
 - **[`util`](#util)**: helper media utilities.
 
 !!! note "Running commands from a clone"
-    This page uses the bare `downstream` command. From a git clone, the recommended install, run each command as `uv run downstream ...`.
+    This page uses the bare `downstream-dl` command. From a git clone, the recommended install, run each command as `uv run downstream-dl ...`.
 
 !!! tip "Getting help on any command"
-    Every command accepts `-h`, `--help`, or `-?`. For example `downstream-dl dl --help` or `downstream wvd new --help`. Each service defines its own arguments for `dl` and `search` (such as a title ID or a query), so examine `downstream-dl dl SERVICE --help` for those.
+    Every command accepts `-h`, `--help`, or `-?`. For example `downstream-dl dl --help` or `downstream-dl wvd new --help`. Each service defines its own arguments for `dl` and `search` (such as a title ID or a query), so examine `downstream-dl dl SERVICE --help` for those.
 
 ---
 
 ## Root command
 
 ```
-downstream [OPTIONS] COMMAND [ARGS]...
+downstream-dl [OPTIONS] COMMAND [ARGS]...
 ```
 
 > downstream: Modular Movie, TV, and Music Archival Software.
@@ -240,7 +241,7 @@ Keep only certain track types, or skip certain track types.
 | Flag | Description |
 |---|---|
 | `--proxy` | Proxy URI, a country or location code resolved from configured providers, or `provider:region` (e.g. `nordvpn:ca`, `gluetun:us`, `protonvpn:de:berlin`, `controld:yul`). |
-| `--local-proxy` | With `--remote`, send the server's service requests through your machine's own connection, or through a `--proxy` that your machine connects to. Check it first with `downstream tunnel-test`. See [Proxies & VPN](proxies-and-vpn.md#send-the-servers-requests-through-your-machine). |
+| `--local-proxy` | With `--remote`, send the server's service requests through your machine's own connection, or through a `--proxy` that your machine connects to. Check it first with `downstream-dl tunnel-test`. See [Proxies & VPN](proxies-and-vpn.md#send-the-servers-requests-through-your-machine). |
 | `--no-proxy` | Force-disable all proxy use. |
 | `--no-proxy-download` | Bypass the proxy for **all downloads** (manifest, licence, and auth stay proxied). |
 | `--proxy-download` | Use a different proxy for **all downloads**, in the same forms as `--proxy` (manifest, licence, and auth stay on `--proxy`). |
@@ -276,7 +277,7 @@ Keep only certain track types, or skip certain track types.
 Find titles on a service. Like `dl`, `search` is a group whose subcommands are the installed services, and it reuses `dl`'s authentication, cookie, and proxy machinery.
 
 ```
-downstream search [OPTIONS] SERVICE [QUERY...]
+downstream-dl search [OPTIONS] SERVICE [QUERY...]
 ```
 
 Each service defines its own query syntax. downstream prints the results as a tree of titles with their title IDs. Feed an ID straight into `dl`.
@@ -296,10 +297,10 @@ downstream logs in to the service before the search. A service that declares a s
 | `--server` | Name a remote server from the `remote_services` config. |
 
 ```shell title="search examples"
-downstream search EXAMPLE "My Show"
-downstream search -p myprofile EXAMPLE "Another Show"
-downstream search --proxy nordvpn:ca SERVICE "query"
-downstream search --remote --server my_server SERVICE "query"
+downstream-dl search EXAMPLE "My Show"
+downstream-dl search -p myprofile EXAMPLE "Another Show"
+downstream-dl search --proxy nordvpn:ca SERVICE "query"
+downstream-dl search --remote --server my_server SERVICE "query"
 ```
 
 ---
@@ -309,14 +310,14 @@ downstream search --remote --server my_server SERVICE "query"
 Reconstruct a download (download → decrypt → mux) from an `--export` JSON file without re-contacting the service. It uses the DASH or ISM manifest that the export saved, or fetches the manifest again when the export has none. It injects the stored keys and then runs the normal `dl` pipeline. The service tag is read from the export file, not passed by you.
 
 ```
-downstream import EXPORT_FILE [DL_ARGS...]
+downstream-dl import EXPORT_FILE [DL_ARGS...]
 ```
 
 downstream forwards any `dl` options after the file verbatim, so you can override quality, range, proxy, and so on. The import selects tracks with the `dl` defaults, not with the selection of the export. Give the selection options of the export again, for example `-r HYBRID` for an export of HDR tracks.
 
 ```shell title="import examples"
-downstream import export.json
-downstream import export.json -r HDR10 --proxy US
+downstream-dl import export.json
+downstream-dl import export.json -r HDR10 --proxy US
 ```
 
 The export file can be an export from `dl --export`, an export from an older version of downstream, or an export from unidl. The file must name the service it came from.
@@ -330,7 +331,7 @@ machine exits from, opens a tunnel to the server, and makes the server look up i
 through the tunnel. It stops at the first step that fails.
 
 ```
-downstream tunnel-test [--server NAME] [--proxy VALUE]
+downstream-dl tunnel-test [--server NAME] [--proxy VALUE]
 ```
 
 | Flag | Description |
@@ -347,14 +348,14 @@ See [Proxies & VPN](proxies-and-vpn.md#send-the-servers-requests-through-your-ma
 Install the external tools and make a first config.
 
 ```
-downstream setup
+downstream-dl setup
 ```
 
-The command takes no options and asks its questions at the prompt. It shows the missing [external tools](../getting-started/installation.md#external-tools-on-your-path) and downloads the ones you accept. It puts them in a `binaries` folder, in the package folder of a git clone or in your user data directory for a `uv` tool install. If no `downstream.yaml` exists, it writes a first one: inside the clone, or to your user config directory for a `uv` tool install. It then makes the data folders and imports `.wvd` and `.prd` devices, one file or folder per answer, until you give an empty answer. It ends with a summary of the tools, the path of a config that it wrote, and a pointer to `env check`. You can run it again: it skips the tools it finds and never overwrites a config. [Installation](../getting-started/installation.md#what-downstream-setup-does) gives the full steps and where each file goes.
+The command takes no options and asks its questions at the prompt. It shows the missing [external tools](../getting-started/installation.md#external-tools-on-your-path) and downloads the ones you accept. It puts them in a `binaries` folder, in the package folder of a git clone or in your user data directory for a `uv` tool install. If no `downstream.yaml` exists, it writes a first one: inside the clone, or to your user config directory for a `uv` tool install. It then makes the data folders and imports `.wvd` and `.prd` devices, one file or folder per answer, until you give an empty answer. It ends with a summary of the tools, the path of a config that it wrote, and a pointer to `env check`. You can run it again: it skips the tools it finds and never overwrites a config. [Installation](../getting-started/installation.md#what-downstream-dl-setup-does) gives the full steps and where each file goes.
 
 ```shell title="setup examples"
-uv run downstream setup   # from a git clone
-downstream setup          # from a uv tool install
+uv run downstream-dl setup   # from a git clone
+downstream-dl setup          # from a uv tool install
 ```
 
 ---
@@ -406,7 +407,7 @@ downstream-dl env check [--verbose]
 |---|---|
 | `--verbose` | Adds a Path column with the file that downstream loads for each tool. Use it to find a tool that you want to replace. |
 
-Prints a dependency table (Category / Tool / Status / Version / Required / Purpose) that shows which external tools downstream finds on your `PATH` and the version that each one reports. The version is `-` when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run [`downstream setup`](#setup).
+Prints a dependency table (Category / Tool / Status / Version / Required / Purpose) that shows which external tools downstream finds on your `PATH` and the version that each one reports. The version is `-` when a tool does not report one. It also gives a summary of how many required tools are present. If a required tool is missing, it tells you to run [`downstream-dl setup`](#setup).
 
 | Category | Tools |
 |---|---|
@@ -524,7 +525,7 @@ downstream-dl kv prepare main mysql_vault
 Manage Widevine Device (`.wvd`) files. Devices live in the configured WVDs directory.
 
 ```
-downstream wvd COMMAND [ARGS]...
+downstream-dl wvd COMMAND [ARGS]...
 ```
 
 | Command | Description |
@@ -544,10 +545,10 @@ downstream wvd COMMAND [ARGS]...
 | `-o`, `--output` | WVDs dir | Output directory. |
 
 ```shell title="wvd examples"
-downstream wvd add device.wvd
-downstream wvd parse nexus_6p_1234_l1
-downstream wvd dump device.wvd ./out_dir
-downstream wvd new "Nexus 6P" private_key.pem client_id.bin vmp.bin -t ANDROID -l 3
+downstream-dl wvd add device.wvd
+downstream-dl wvd parse nexus_6p_1234_l1
+downstream-dl wvd dump device.wvd ./out_dir
+downstream-dl wvd new "Nexus 6P" private_key.pem client_id.bin vmp.bin -t ANDROID -l 3
 ```
 
 ---
@@ -557,7 +558,7 @@ downstream wvd new "Nexus 6P" private_key.pem client_id.bin vmp.bin -t ANDROID -
 Manage PlayReady Device (`.prd`) files. Devices live in the configured PRDs directory. Each command runs the matching `pyplayready` command.
 
 ```
-downstream prd COMMAND [ARGS]...
+downstream-dl prd COMMAND [ARGS]...
 ```
 
 ### `prd new PATHS...`
@@ -596,12 +597,12 @@ Write the group key (`zgpriv.dat`) and the group certificate (`bgroupcert.dat`) 
 Show each certificate of a certificate chain: type, security level, expiry date, name, features and keys. Give `-d` with a `.prd` file, or `-c` with a chain file such as `bgroupcert.dat`.
 
 ```shell title="prd examples"
-downstream prd new ./device_folder/
-downstream prd new zgpriv.dat bgroupcert.dat -o /out/dir
-downstream prd reprovision mydevice.prd
-downstream prd test mydevice.prd -sl 3000 -c aescbc
-downstream prd export mydevice.prd -o ./out_dir
-downstream prd inspect -d mydevice.prd
+downstream-dl prd new ./device_folder/
+downstream-dl prd new zgpriv.dat bgroupcert.dat -o /out/dir
+downstream-dl prd reprovision mydevice.prd
+downstream-dl prd test mydevice.prd -sl 3000 -c aescbc
+downstream-dl prd export mydevice.prd -o ./out_dir
+downstream-dl prd inspect -d mydevice.prd
 ```
 
 ---
@@ -659,13 +660,13 @@ downstream-dl serve --caddy
 Various helper media utilities. When you give a command a directory, it processes every `.mkv`/`.mp4` inside it in natural (S01E01 before S01E10) order.
 
 ```
-downstream util COMMAND [ARGS]...
+downstream-dl util COMMAND [ARGS]...
 ```
 
 ### `util refresh-services`
 
 ```
-downstream util refresh-services
+downstream-dl util refresh-services
 ```
 
 Force a refresh (git pull / hard reset) of all service repos configured under `directories.services`. This updates the clones on disk. A server that is already running reloads the changed services through `POST /api/maintenance/refresh-services` or `serve.services_refresh_interval` instead.
@@ -673,7 +674,7 @@ Force a refresh (git pull / hard reset) of all service repos configured under `d
 ### `util notify-test`
 
 ```
-downstream util notify-test
+downstream-dl util notify-test
 ```
 
 Send a test alert to every channel under [`notifications`](../reference/configuration/notifications.md), and exit 1 if one fails.
@@ -706,11 +707,11 @@ Decode an entire video with FFmpeg and report any corruptions or errors. By defa
 | `-m`, `--map` | `0` | Do a test of specific tracks with FFmpeg's `-map`, for example `0:v:0` or `0:a`. |
 
 ```shell title="util examples"
-downstream util refresh-services
-downstream util crop video.mkv 2.39:1
-downstream util crop ./season/ 16:9 --pillar -o 10
-downstream util range video.mkv --full
-downstream util test video.mkv -m 0:v:0
+downstream-dl util refresh-services
+downstream-dl util crop video.mkv 2.39:1
+downstream-dl util crop ./season/ 16:9 --pillar -o 10
+downstream-dl util range video.mkv --full
+downstream-dl util test video.mkv -m 0:v:0
 ```
 
 ---

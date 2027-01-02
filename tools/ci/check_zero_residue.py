@@ -35,7 +35,7 @@ SCAN_BASENAMES = frozenset({"CNAME"})
 RESIDUE_PATTERN = re.compile(r"(unshacklarr|unshackle|(?<![A-Za-z0-9])molt(?![A-Za-z0-9]))", re.IGNORECASE)
 
 # Explicit narrow file allowlist (legal, changelogs, reserved migration module, scanner itself).
-# DEPLOYMENT.md documents supported UNSHACKLE_* env aliases; CNAME is the published docs hostname.
+# DEPLOYMENT.md documents supported UNSHACKLE_* env aliases.
 ALLOWLISTED_FILES = frozenset(
     {
         "LICENSE",
@@ -45,7 +45,6 @@ ALLOWLISTED_FILES = frozenset(
         "OLD-CHANGELOG-downloader.md",
         "CHANGELOG-services.md",
         "docs/DEPLOYMENT.md",
-        "docs/downloader/CNAME",
         "downstream/migration.py",
         "tools/ci/check_zero_residue.py",
     }

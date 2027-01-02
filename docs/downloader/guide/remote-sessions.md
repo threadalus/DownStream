@@ -65,7 +65,7 @@ services:
       server: my_server
 ```
 
-`downstream-dl dl EXAMPLE 0ABCDEF` and `downstream search EXAMPLE "query"` then run on `my_server`.
+`downstream-dl dl EXAMPLE 0ABCDEF` and `downstream-dl search EXAMPLE "query"` then run on `my_server`.
 `--local` runs the local service code for one run. The
 [`services`](../reference/configuration/services.md#services) reference gives the other rules.
 

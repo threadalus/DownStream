@@ -40,18 +40,28 @@ def test_tracked_files_includes_markdown_and_cname(tmp_path: Path, monkeypatch: 
     assert "notes.txt" not in found
 
 
-def test_scan_skips_allowlisted_deployment_and_cname(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scan_skips_allowlisted_deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     scanner = _load_scanner()
     legacy = "un" + "shackle"
     deployment = tmp_path / "docs" / "DEPLOYMENT.md"
     deployment.parent.mkdir()
     deployment.write_text(f"{legacy.upper()}_EXAMPLE=1\n", encoding="utf-8")
+    monkeypatch.setattr(scanner, "ROOT", tmp_path)
+    monkeypatch.setattr(scanner, "tracked_files", lambda: [deployment])
+    assert scanner.scan() == []
+
+
+def test_scan_flags_legacy_cname(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scanner = _load_scanner()
+    legacy = "un" + "shackle"
     cname = tmp_path / "docs" / "downloader" / "CNAME"
     cname.parent.mkdir(parents=True)
     cname.write_text(f"docs.{legacy}.dev\n", encoding="utf-8")
     monkeypatch.setattr(scanner, "ROOT", tmp_path)
-    monkeypatch.setattr(scanner, "tracked_files", lambda: [deployment, cname])
-    assert scanner.scan() == []
+    monkeypatch.setattr(scanner, "tracked_files", lambda: [cname])
+    hits = scanner.scan()
+    assert hits
+    assert hits[0][0] == "docs/downloader/CNAME"
 
 
 def test_residue_pattern_matches_past_remote_readme_mistake() -> None:
