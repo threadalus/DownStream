@@ -6,6 +6,22 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.24] - 2027-01-03
+
+### Security
+
+- Downloader logs no longer print content-key hex, signed DASH URLs, or unredacted remote-list errors. (#1139)
+
+### Changed
+
+- None (#1094)
+- <div><a href="https://cursor.com/agents/bc-b902444c-840f-5967-afda-4ebd722b13fd?cursor_ref=pr_footer&cursor_cta=open_in_web"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cursor.com/assets/images/open-in-web-dark.png"><source media="(prefers-color-scheme: light)" srcset="https://cursor.com/assets/images/open-in-web-light.png"><img alt="Open in Web" width="114" height="28" src="https://cursor.com/assets/images/open-in-web-dark.png"></picture></a>&nbsp;<a href="https://cursor.com/background-agent?bcId=bc-b902444c-840f-5967-afda-4ebd722b13fd&cursor_ref=pr_footer&cursor_cta=open_in_cursor"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cursor.com/assets/images/open-in-cursor-dark.png"><source media="(prefers-color-scheme: light)" srcset="https://cursor.com/assets/images/open-in-cursor-light.png"><img alt="Open in Cursor" width="131" height="28" src="https://cursor.com/assets/images/open-in-cursor-dark.png"></picture></a>&nbsp;</div> (#1094)
+
+### Fixed
+
+- After setup writes a minimal `downstream.yaml`, the configuration link now opens the in-repo reference on GitHub. (#1144)
+- Languages opened and showed its results when the notification inbox couldn't be read. The inbox error appeared on the screen instead of replacing it. (#1173)
+
 ## [2.6.23] - 2027-01-02
 
 ### Fixed
