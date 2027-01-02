@@ -427,7 +427,6 @@ def serialize_drm(drm_list: Any) -> list[dict[str, Any]] | None:
         if isinstance(drm, (Widevine, PlayReady, ClearKeyCENC)) and drm.content_keys:
             drm_info["content_keys"] = {str(k): v for k, v in drm.content_keys.items()}
 
-        # Get license URL - essential for remote licensing
         if hasattr(drm, "license_url") and drm.license_url:
             drm_info["license_url"] = str(drm.license_url)
         elif hasattr(drm, "_license_url") and drm._license_url:

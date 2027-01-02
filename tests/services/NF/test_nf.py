@@ -1404,11 +1404,6 @@ def test_audio_widevine_license_returns_provider_payload() -> None:
     assert parameters[0]["challengeBase64"] == base64.b64encode(b"challenge").decode()
 
 
-# ---------------------------------------------------------------------------
-# search() — the website's Pinot GraphQL search page
-# ---------------------------------------------------------------------------
-
-
 class FakeCacheEntry:
     """Mirrors core's keyed Cacher entry: falsy while empty, set() writes in place."""
 

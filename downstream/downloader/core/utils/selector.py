@@ -83,7 +83,6 @@ class Selector:
         visible_indices = self.get_visible_indices()
 
         if self.cursor_index not in visible_indices:
-            # Fallback if cursor got hidden (should be handled in move, but safety check)
             self.cursor_index = visible_indices[0] if visible_indices else 0
 
         try:
@@ -169,7 +168,6 @@ class Selector:
 
         total_visible = len(visible_indices)
 
-        # Calculate current logical page
         current_page = self.scroll_offset // self.page_size
         total_pages = (total_visible + self.page_size - 1) // self.page_size
 
@@ -178,9 +176,7 @@ class Selector:
         if 0 <= new_page < total_pages:
             self.scroll_offset = new_page * self.page_size
 
-            # Move cursor to top of new page
             try:
-                # Calculate what visual index corresponds to the start of the new page
                 new_visual_cursor = self.scroll_offset
                 if new_visual_cursor < len(visible_indices):
                     self.cursor_index = visible_indices[new_visual_cursor]
@@ -272,10 +268,8 @@ class Selector:
         import msvcrt
 
         key = msvcrt.getch()
-        # Ctrl+C (0x03) or ESC (0x1b)
         if key == b"\x03" or key == b"\x1b":
             return "CANCEL"
-        # Special keys prefix (Arrow keys, etc., send 0xe0 or 0x00 first)
         if key == b"\xe0" or key == b"\x00":
             try:
                 key = msvcrt.getch()
@@ -303,7 +297,6 @@ class Selector:
         Returns command strings such as 'UP', 'DOWN', or 'ENTER'.
         """
         char = click.getchar()
-        # Ctrl+C
         if char == "\x03":
             return "CANCEL"
 

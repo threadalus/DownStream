@@ -493,7 +493,6 @@ export function CatchUpScreen() {
     setRefusal(no);
     setDownloading(false);
 
-    // Compute remaining selection after hiding queued items.
     const nextSent = sentRef.current;
     const nextGoing = goingRef.current;
     const remaining = new Set<number>();

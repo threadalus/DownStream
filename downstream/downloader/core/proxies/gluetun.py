@@ -283,7 +283,6 @@ class Gluetun(Proxy):
 
         container_lock = getattr(self, "_container_lock", None) or contextlib.nullcontext()
         with container_lock:
-            # Handle multiple concurrent DownStream sessions: check if container exists in memory or in Docker
             if query_key in self.active_containers:
                 container = self.active_containers[query_key]
                 if self.is_container_running(container["container_name"]):
@@ -588,7 +587,6 @@ class Gluetun(Proxy):
             # Generic fallback for other providers
         }
 
-        # Get provider-specific format or use generic
         if provider_name in hostname_formats:
             return hostname_formats[provider_name]
         else:
@@ -920,8 +918,6 @@ class Gluetun(Proxy):
             if not self.is_container_running(container_name):
                 return None
 
-            # Get container port mapping
-            # Format: "127.0.0.1:8888->8888/tcp"
             result = subprocess.run(
                 ["docker", "inspect", container_name, "--format", "{{.NetworkSettings.Ports}}"],
                 capture_output=True,
@@ -1196,7 +1192,6 @@ class Gluetun(Proxy):
                     if ip_info:
                         actual_country = (ip_info.get("country") or "").upper()
 
-                        # Check if country matches (if we have an expected country)
                         # ipinfo.io returns country codes (CA), but we may have full names (Canada)
                         # Normalize both to country codes for comparison using shared utility
                         if expected_country:
@@ -1306,7 +1301,6 @@ class Gluetun(Proxy):
             True if downstream removed a container, False otherwise
         """
         try:
-            # Check if container exists (running or stopped)
             result = subprocess.run(
                 ["docker", "ps", "-a", "--filter", f"name=^{container_name}$", "--format", "{{.Names}}:{{.Status}}"],
                 capture_output=True,
