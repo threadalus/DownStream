@@ -49,31 +49,23 @@ _PERMANENT_REQUEST_ERRORS = (
 class ProviderRequestError(RuntimeError):
     """Base class for redacted transport and outage failures from provider HTTP calls.
 
-    DownStream currently classifies errors by exception text; ``retryable`` and
-    ``api_error_code`` are declarative metadata kept ready for a future core hook.
+    DownStream currently classifies errors by exception text; ``retryable`` is
+    declarative metadata kept ready for a future core hook.
     """
 
     retryable: bool = False
-    api_error_code: str = "SERVICE_ERROR"
-
-    def __init__(self, message: str, *, api_error_code: str | None = None) -> None:
-        super().__init__(message)
-        if api_error_code is not None:
-            self.api_error_code = api_error_code
 
 
 class ProviderUnavailableError(ProviderRequestError):
     """A transient network or 5xx upstream failure that callers should retry."""
 
     retryable = True
-    api_error_code = "SERVICE_UNAVAILABLE"
 
 
 class ProviderTransportError(ProviderRequestError):
     """A non-retryable proxy, TLS, or malformed-URL transport fault."""
 
     retryable = False
-    api_error_code = "SERVICE_ERROR"
 
 
 def _rnet_source_diagnosis(error: BaseException) -> str:
@@ -115,10 +107,7 @@ def classify_error(error: BaseException, *, service: str, operation: str) -> Pro
     if isinstance(error, requests.exceptions.ProxyError) or (
         isinstance(error, MaxRetriesError) and _is_rnet_proxy_failure(error)
     ):
-        return ProviderTransportError(
-            f"{service} {operation} failed (ProxyError)",
-            api_error_code="INVALID_PROXY",
-        )
+        return ProviderTransportError(f"{service} {operation} failed (ProxyError)")
     if isinstance(error, _PERMANENT_REQUEST_ERRORS):
         return ProviderTransportError(f"{service} {operation} failed ({type(error).__name__})")
     if isinstance(error, MaxRetriesError) and _is_rnet_tls_failure(error):
