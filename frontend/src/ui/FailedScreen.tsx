@@ -15,7 +15,7 @@ export function FailedScreen({
   title,
   message,
   onRetry,
-  showSignOut = label === 'Settings',
+  showSignOut,
   onSignOut,
   signingOut = false,
 }: FailedScreenProps) {

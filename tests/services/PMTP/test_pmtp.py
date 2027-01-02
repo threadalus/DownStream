@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import re
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -72,6 +73,7 @@ def make_service(**attrs: object) -> PMTP:
     service = object.__new__(PMTP)
     service.app_secret = US_SECRET
     service._session_cache = {}
+    service._session_cache_lock = threading.Lock()
     service.log = FakeLog()
     service.session = None
     service.client = None
@@ -1960,44 +1962,17 @@ class TestIrdetoSessionValidation:
 
         assert closed == [True]
 
-    def test_concurrent_irdeto_session_calls_deduplicate_under_lock(self) -> None:
-        import threading
+    def test_irdeto_session_fetch_does_not_hold_session_cache_lock_during_http(self) -> None:
+        session_lock = threading.Lock()
+        held_during_http: list[bool] = []
 
-        calls = 0
-        calls_lock = threading.Lock()
-        first_entered = threading.Event()
-        all_waiting_on_lock = threading.Event()
-        release_first = threading.Event()
-
-        class TrackingLock:
-            def __init__(self) -> None:
-                self._lock = threading.Lock()
-                self._count_lock = threading.Lock()
-                self._attempts = 0
-
-            def __enter__(self) -> None:
-                with self._count_lock:
-                    self._attempts += 1
-                    if self._attempts == 4:
-                        all_waiting_on_lock.set()
-                self._lock.acquire()
-
-            def __exit__(self, *args: object) -> None:
-                self._lock.release()
-
-        class BlockingIrdetoSession:
+        class ObservingIrdetoSession:
             def __init__(self) -> None:
                 self.cookies = requests.cookies.RequestsCookieJar()
 
             def get(self, url: str, **kwargs: object) -> FakeResponse:
-                nonlocal calls
-                with calls_lock:
-                    calls += 1
-                    current = calls
-                if current == 1:
-                    first_entered.set()
-                    release_first.wait(timeout=5)
-                return FakeResponse({"success": True, "ls_session": f"jwt-{current}"})
+                held_during_http.append(session_lock.locked())
+                return FakeResponse({"success": True, "ls_session": "jwt-token"})
 
         service = make_service(
             config={"device": {"platform": "PPINTL_AndroidApp", "app_version": "17.2.0"}},
@@ -2005,34 +1980,13 @@ class TestIrdetoSessionValidation:
                 "base_url": "https://www.intl.paramountplus.com",
                 "endpoints": {"irdeto_session": "https://example.test/irdeto"},
             },
-            session=BlockingIrdetoSession(),
+            session=ObservingIrdetoSession(),
+            _session_cache_lock=session_lock,
         )
         service.endpoints = service.region_config["endpoints"]
-        service._session_cache_lock = TrackingLock()  # type: ignore[assignment]
 
-        results: list[str] = []
-        errors: list[BaseException] = []
-        barrier = threading.Barrier(4)
-
-        def worker() -> None:
-            try:
-                barrier.wait(timeout=5)
-                results.append(service._get_irdeto_session("cid-shared"))
-            except BaseException as exc:  # pragma: no cover
-                errors.append(exc)
-
-        threads = [threading.Thread(target=worker) for _ in range(4)]
-        for thread in threads:
-            thread.start()
-        assert first_entered.wait(timeout=5)
-        assert all_waiting_on_lock.wait(timeout=5)
-        release_first.set()
-        for thread in threads:
-            thread.join(timeout=5)
-
-        assert errors == []
-        assert calls == 1
-        assert results == ["jwt-1"] * 4
+        assert service._get_irdeto_session("cid-1") == "jwt-token"
+        assert held_during_http == [False]
 
 
 class TestApiCallsUseTheRetryingSession:
@@ -2386,8 +2340,9 @@ class TestEpisodeAccess:
         assert episode_access(service, second_episode) == "eligible"
         assert len(client.calls) == 1
 
-        # An expired _access_cache entry must trigger a fresh Irdeto fetch.
-        service.__dict__["_access_cache"] = {episode.id: (True, time.time() - 1)}
+        # An expired episode-access marker must trigger a fresh Irdeto fetch.
+        ls_session, _, _ = service._session_cache[episode.id]
+        service._session_cache[episode.id] = (ls_session, time.time() - 1, True)
         client.responses.append(FakeResponse(payload))
         third_episode = self._episode(service)
         with patch("downstream.services.PMTP.DASH") as mock_dash:

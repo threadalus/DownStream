@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { ConfigSnapshot, HttpClient } from '../../api/index';
 import type { AppRuntime } from '../../app/index';
 import { queryKeys, type StatePayload, type UiConfigPayload } from '../../query/index';
-import type { DownloadPreviewBody, ProfileReport } from '../../ui/index';
+import type { DownloadPreviewBody } from '../../ui/index';
 import { episodeRequest } from './seriesHelpers';
 import type {
   AppStateData, AvailabilityResponse, MergedRunCard, ProbeResult, SearchResultItem, SeasonTrackData,
@@ -209,11 +209,6 @@ export const useSeriesUpgradeMutation = (runtime: AppRuntime, tvdbId: number) =>
       void runtime.invalidateQueries({ queryKey: seriesQueryKeys.upgradesAll, refetchType: 'none' });
       void runtime.invalidateQueries({ queryKey: seriesQueryKeys.upgrades(tvdbId), refetchType: 'none' });
     },
-  });
-
-export const useProfilePreviewMutation = (http: HttpClient) =>
-  useMutation<ProfileReport[], Error, DownloadPreviewBody>({
-    mutationFn: (body) => http.request<ProfileReport[]>('/api/profiles/preview', { method: 'POST', body }),
   });
 
 export const useSeriesDownloadMutation = (runtime: AppRuntime) =>

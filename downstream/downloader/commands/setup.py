@@ -431,7 +431,7 @@ def dump_config(path: Path, data: dict[str, Any]) -> None:
     write_atomic(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True), mode=PRIVATE, opener=opener)
 
 
-DOCS_URL = "https://docs.downstream.dev/reference/configuration/"
+DOCS_URL = "https://github.com/threadalus/DownStream/blob/main/docs/downloader/reference/configuration/index.md"
 CDM_PROMPT = "Path to a .wvd/.prd file or a folder of them (empty to finish)"
 
 

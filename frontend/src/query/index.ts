@@ -5,8 +5,6 @@ export {
   createAppQueryClient,
   createSignInLock,
   invalidateQueriesSafely,
-  isSignInExclusivePath,
-  isSignInExclusiveQueryKey,
   unlessAskedAhead,
   type SignInLock,
 } from './client';

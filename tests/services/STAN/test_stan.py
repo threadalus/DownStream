@@ -4009,7 +4009,7 @@ def test_the_adoption_revalidates_the_identity_under_the_token_lock(tmp_path: Pa
     # the result (Kody review on #219) — so a request attempt fails here.
     instance.session.responses = iter([])
 
-    real_jwt_expiry = auth_module._jwt_expiry
+    real_jwt_expiry = auth_module.jwt_expiry
     reauthenticated = False
 
     def reauthenticating_expiry(token: str) -> float | None:
@@ -4025,7 +4025,7 @@ def test_the_adoption_revalidates_the_identity_under_the_token_lock(tmp_path: Pa
                 instance._auth._generation += 1
         return real_jwt_expiry(token)
 
-    monkeypatch.setattr(auth_module, "_jwt_expiry", reauthenticating_expiry)
+    monkeypatch.setattr(auth_module, "jwt_expiry", reauthenticating_expiry)
 
     with pytest.raises(ValueError, match="session changed during renewal"):
         instance._playback_session()
@@ -4051,7 +4051,7 @@ def test_the_adoption_revalidates_the_generation_under_the_token_lock(tmp_path: 
     # renewal request, so a request attempt fails the test.
     instance.session.responses = iter([])
 
-    real_jwt_expiry = auth_module._jwt_expiry
+    real_jwt_expiry = auth_module.jwt_expiry
     reauthenticated = False
 
     def reauthenticating_expiry(token: str) -> float | None:
@@ -4066,7 +4066,7 @@ def test_the_adoption_revalidates_the_generation_under_the_token_lock(tmp_path: 
                 instance._auth._generation += 1
         return real_jwt_expiry(token)
 
-    monkeypatch.setattr(auth_module, "_jwt_expiry", reauthenticating_expiry)
+    monkeypatch.setattr(auth_module, "jwt_expiry", reauthenticating_expiry)
 
     with pytest.raises(ValueError, match="session changed during renewal"):
         instance._playback_session()

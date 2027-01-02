@@ -166,11 +166,6 @@ class InputBridge:
         """
         return [a for a in self._asks.values() if not a.answered.is_set() and a.owner != CHANNEL]
 
-    def get_pending_cdm_ask(self) -> Ask | None:
-        """Return the ask of the CDM call that service code waits on, if any, and mark it as fetched by a client."""
-        poll = self.poll_cdm()
-        return poll[0] if poll else None
-
     def poll_cdm(self) -> tuple[Ask, str] | None:
         """Claim only the CDM call and show older clients the prompt their answer would reach."""
         with self._lock:

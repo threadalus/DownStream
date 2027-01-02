@@ -12,15 +12,7 @@ from downstream.downloader.core.titles import Titles_T
 
 
 class TitleCacher:
-    """
-    Handles caching of Title objects to reduce redundant API calls.
-
-    This wrapper provides:
-    - Region-aware caching for geo-restricted titles
-    - Automatic fallback to cached data when API calls fail
-    - Cache lifetime extension during failures
-    - Cache hit/miss statistics for debugging
-    """
+    """Cache Title objects so repeated lookups skip the service API."""
 
     def __init__(self, service_name: str) -> None:
         self.service_name = service_name
@@ -30,17 +22,7 @@ class TitleCacher:
         self.no_cache = False
 
     def generate_cache_key(self, title_id: str, region: str | None = None, account_hash: str | None = None) -> str:
-        """
-        Make a unique cache key for title data.
-
-        Args:
-            title_id: The title identifier
-            region: The region/proxy identifier
-            account_hash: Hash of account credentials (if applicable)
-
-        Returns:
-            A unique cache key string
-        """
+        """Make a unique cache key for title data."""
         # Hash the title_id to handle complex IDs (URLs, dots, special chars)
         # This ensures consistent length and filesystem-safe keys
         title_hash = hashlib.sha256(title_id.encode()).hexdigest()[:16]
@@ -66,20 +48,7 @@ class TitleCacher:
         no_cache: bool = False,
         reset_cache: bool = False,
     ) -> Titles_T:
-        """
-        Get titles from the cache, or fetch them from the API with a fallback.
-
-        Args:
-            title_id: The title identifier
-            fetch_function: Function to call to fetch fresh titles
-            region: The region/proxy identifier
-            account_hash: Hash of account credentials
-            no_cache: Bypass cache completely
-            reset_cache: Clear cache before fetching
-
-        Returns:
-            Titles object (Movies, Series, or Album)
-        """
+        """Get titles from the cache, or fetch them from the API with a fallback."""
         if not config.title_cache_enabled or no_cache:
             self.no_cache = True
             self.log.debug("Cache bypassed, fetching fresh titles")
@@ -254,25 +223,7 @@ class TitleCacher:
 
 
 def get_account_hash(credential: Credential | None, cookie_file: str | None = None) -> str | None:
-    """
-    Make a hash for account identification.
-
-    A cookie-only login hashes the path of its cookie file, not the cookies, as the cookies change on each save.
-
-    Args:
-        credential: Credential object
-        cookie_file: Path of the cookie file of the login
-
-    Returns:
-        SHA1 hash of the credential, else of the cookie file path, or None
-    """
+    """Hash the credential, or a cookie-only login's cookie-file path (cookies change on each save)."""
     if not credential:
         return hashlib.sha1(cookie_file.encode()).hexdigest() if cookie_file else None
-
-    if hasattr(credential, "sha1"):
-        return credential.sha1
-
-    if hasattr(credential, "username"):
-        return hashlib.sha1(credential.username.encode()).hexdigest()
-
-    return None
+    return credential.sha1

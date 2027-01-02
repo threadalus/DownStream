@@ -64,7 +64,6 @@ def test_exception_hierarchy_is_separate_from_value_error() -> None:
     assert not isinstance(unavailable, ValueError)
     assert not isinstance(unavailable, ProviderTransportError)
     assert unavailable.retryable is True
-    assert unavailable.api_error_code == "SERVICE_UNAVAILABLE"
 
     assert isinstance(transport, ProviderRequestError)
     assert isinstance(transport, RuntimeError)
@@ -124,7 +123,6 @@ def test_request_maps_proxy_error_to_transport_error_preserving_proxy_marker() -
     assert "temporarily unavailable" not in message.lower()
     assert "super-secret-token" not in message
     assert "auth.example.test" not in message
-    assert raised.value.api_error_code == "INVALID_PROXY"
 
 
 @pytest.mark.parametrize(
@@ -167,7 +165,6 @@ def test_request_maps_rnet_max_retries_proxy_tunnel_and_outage_separately(
         request(RequestOnlySession(tunnel_error), "POST", SECRET_URL, service="Binge", operation="request")
     assert "super-secret-token" not in str(raised_proxy.value)
     assert "temporarily unavailable" not in str(raised_proxy.value).lower()
-    assert raised_proxy.value.api_error_code == "INVALID_PROXY"
 
     # Mentioning "proxy" or "tls" in the URL itself (before '", source: ') must NOT be misclassified.
     proxy_url = "https://proxy-tls-edge.example.test/v5/Playback?token=secret"

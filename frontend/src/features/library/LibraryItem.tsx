@@ -1,5 +1,5 @@
 import { memo, type MouseEvent } from 'react';
-import { Icon, ServiceLogos, posterHue, type ServiceNameResolver } from '../../ui/index';
+import { Icon, ServiceLogos, initialsOf, posterHue, type ServiceNameResolver } from '../../ui/index';
 import { LibraryPoster } from './LibraryPoster';
 import type { LibraryKind, LibraryViewMode } from './libraryState';
 
@@ -29,15 +29,6 @@ export interface LibraryItemProps {
   readonly onChoose: (key: string) => void;
   readonly onToggleSelected: (key: string) => void;
   readonly onMenu: (event: MouseEvent<HTMLElement>, key: string, title: string) => void;
-}
-
-function initials(title: string): string {
-  return title
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w[0] ?? '')
-    .join('')
-    .toUpperCase();
 }
 
 function PickButton({ itemKey, title, selected, onToggleSelected }: Pick<LibraryItemProps, 'itemKey' | 'title' | 'selected' | 'onToggleSelected'>) {
@@ -123,7 +114,7 @@ export const LibraryItem = memo(function LibraryItem({
             {poster ? (
               <LibraryPoster src={poster} eager={eager} />
             ) : (
-              <span className="lib-poster-initials">{initials(title)}</span>
+              <span className="lib-poster-initials">{initialsOf(title)}</span>
             )}
           </span>
           <b className="lib-tile-title" title={title}>{title}</b>

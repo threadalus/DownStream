@@ -89,7 +89,6 @@ TV_DEVICE = {
 }
 
 _PAYLOAD = PayloadValidator("Stan")
-_jwt_expiry = jwt_expiry
 require_object = _PAYLOAD.object
 require_list = _PAYLOAD.list
 require_string = _PAYLOAD.string
@@ -539,7 +538,7 @@ class StanSession:
     def cookie_session_value(cookies: CookieJar | None) -> str:
         now = time.time()
         session_value = cookie_value(cookies, "streamco_token", domains=("stan.com.au",), now=now) or ""
-        expiry = _jwt_expiry(session_value)
+        expiry = jwt_expiry(session_value)
         if expiry is None:
             raise ValueError("Stan authentication requires current app.stan.com.au cookies in STAN.txt")
         if expiry <= now:
@@ -717,7 +716,7 @@ class StanSession:
 
     @staticmethod
     def require_usable_paired_token(token: str) -> None:
-        expiry = _jwt_expiry(token)
+        expiry = jwt_expiry(token)
         if expiry is None or expiry <= time.time() + 60:
             raise ValueError("Stan returned an invalid or already expired paired session token")
 
@@ -754,7 +753,7 @@ class StanSession:
     def renewal_due(cls, state: JsonObject) -> bool:
         if cls.is_rejected_session(state):
             return False
-        expiry = _jwt_expiry(require_string(state.get("jwToken"), "stored session token"))
+        expiry = jwt_expiry(require_string(state.get("jwToken"), "stored session token"))
         return expiry is not None and expiry <= time.time() + 60
 
     def adopt_or_renew_paired_session(
@@ -999,7 +998,7 @@ class StanSession:
             raise ValueError("Stan paired session has an invalid profile")
         client_id = require_string(state.get("clientId"), "paired client id")
         device_id = require_string(state.get("deviceID"), "paired device id")
-        expiry = _jwt_expiry(token)
+        expiry = jwt_expiry(token)
         with self.lock:
             current = self._state
             identity_switched = (
@@ -1095,7 +1094,7 @@ class StanSession:
         elif not isinstance(profile_id, str):
             raise ValueError("Stan paired session has an invalid profile")
         jw_token = require_string(paired.get("jwToken"), "paired session token")
-        expiry = _jwt_expiry(jw_token)
+        expiry = jwt_expiry(jw_token)
         if expiry is None or expiry <= time.time() + 60:
             raise ValueError("Stan returned an invalid or already expired paired session token")
         state: JsonObject = {
@@ -1285,7 +1284,7 @@ class StanSession:
             raise ValueError("Stan session exchange returned invalid JSON") from None
         exchanged = require_object(exchange_payload, "session exchange")
         token = require_string(exchanged.get("jwToken"), "exchanged session token")
-        expiry = _jwt_expiry(token)
+        expiry = jwt_expiry(token)
         if expiry is not None and expiry <= time.time() + 60:
             # An exp of zero lands here too: it is an expired token, not a
             # missing claim, so the fallback TTL must not rescue it.
@@ -1393,7 +1392,7 @@ class StanSession:
                     # still matches the baseline there was no peer write — any
                     # divergence is this instance's own unwritten rotation, and
                     # memory stays authoritative for the renewal below.
-                    stored_expiry = _jwt_expiry(stored_token)
+                    stored_expiry = jwt_expiry(stored_token)
                     if stored_expiry is None or stored_expiry > time.time() + 60:
                         with self.lock:
                             current = self._state
@@ -1450,7 +1449,7 @@ class StanSession:
                         device_id=device_id,
                     )
                     raise
-                expiry = _jwt_expiry(renewed)
+                expiry = jwt_expiry(renewed)
                 if expiry is not None and expiry <= time.time() + 60:
                     raise ValueError("Stan session renewal returned an already expired token")
                 with self.lock:
@@ -1742,8 +1741,8 @@ class StanSession:
                         # forever. The peer's token stays authoritative on disk.
                         self._persisted_state = dict(current)
                         return
-                    new_expiry = _jwt_expiry(state.get("jwToken"))
-                    current_expiry = _jwt_expiry(current.get("jwToken"))
+                    new_expiry = jwt_expiry(state.get("jwToken"))
+                    current_expiry = jwt_expiry(current.get("jwToken"))
                     if (
                         not replace_rejected
                         and not self.is_rejected_session(current)

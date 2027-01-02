@@ -206,8 +206,8 @@ def test_a_remote_only_run_clears_the_flag_when_the_cdm_returns_the_same_key(
     assert not poisoned.is_bad_key(KID, BAD)  # the remote vault never hears of a flag the licence cleared
     assert vaults.get_key(KID) == (BAD, poisoned)
     assert caplog.record_tuples == [
-        ("download", logging.WARNING, f"{BAD} from poisoned was bad, trying other vaults"),
-        ("downstream.downloader.core.vaults", logging.WARNING, f"{BAD} from poisoned is flagged bad, skipping"),
+        ("download", logging.WARNING, "A content key from poisoned was bad, trying other vaults"),
+        ("downstream.downloader.core.vaults", logging.WARNING, "A content key from poisoned is flagged bad, skipping"),
         CONFIRMED,
     ]
 
@@ -326,8 +326,8 @@ def test_cdm_returning_the_flagged_key_clears_the_flag(
     assert not local.is_bad_key(KID, BAD)
     assert local.get_key(KID, "SVC") == BAD
     assert caplog.record_tuples == [
-        ("download", logging.WARNING, f"{BAD} from poisoned was bad, trying other vaults"),
-        ("downstream.downloader.core.vaults", logging.WARNING, f"{BAD} from poisoned is flagged bad, skipping"),
+        ("download", logging.WARNING, "A content key from poisoned was bad, trying other vaults"),
+        ("downstream.downloader.core.vaults", logging.WARNING, "A content key from poisoned is flagged bad, skipping"),
         CONFIRMED,
     ]
 

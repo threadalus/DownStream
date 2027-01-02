@@ -380,7 +380,7 @@ class NF(Service):
             except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
                 self.log.warning("Discarding unreadable Netflix title cache")
                 cache_path.unlink(missing_ok=True)
-            return super().get_titles_cached(super_title_id)
+        return super().get_titles_cached(super_title_id)
 
     @classmethod
     def parse_title(cls, value: str) -> str:

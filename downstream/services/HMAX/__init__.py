@@ -178,19 +178,13 @@ class HMAX(Service):
             message="HBO Max licence URL is not on an allowed host",
         )
 
-    def _get_auth_lock(self) -> threading.RLock:
-        lock = self.__dict__.get("_auth_lock")
-        if lock is None:
-            lock = self.__dict__.setdefault("_auth_lock", threading.RLock())
-        return lock
-
     def endpoint(self, name: str, **values: str) -> str:
         endpoints = require_object(self.config.get("endpoints"), "endpoint configuration")
         template = require_string(endpoints.get(name), f"{name} endpoint")
         return _PAYLOAD.https_url(template.format(**values), name)
 
     def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
-        with self._get_auth_lock():
+        with self._auth_lock:
             super().authenticate(cookies, credential)
             self._auth_lifecycle.ready()
             if self.config.get("session_file"):
@@ -237,7 +231,7 @@ class HMAX(Service):
         api_headers["x-wbd-session-state"] = require_string(
             response.headers.get("x-wbd-session-state"), "bootstrap session state"
         )
-        with self._get_auth_lock():
+        with self._auth_lock:
             self.device_id = device_id
             self._api_headers = api_headers
             self._paired = paired
@@ -465,7 +459,7 @@ class HMAX(Service):
         json_factory: Callable[[], object] | None = None,
         **kwargs: object,
     ) -> Response:
-        auth_lock = self._get_auth_lock()
+        auth_lock = self._auth_lock
         with auth_lock:
             paired = getattr(self, "_paired", False)
             if paired:
@@ -1131,8 +1125,7 @@ class HMAX(Service):
                 and playready_level == self.playready_security_level
                 else (cache_key,)
             )
-            lock = self.__dict__.setdefault("_license_url_lock", threading.Lock())
-            with lock:
+            with self._license_url_lock:
                 for key in lookup_keys:
                     cached = raw_urls.get(key)
                     if cached is not None:

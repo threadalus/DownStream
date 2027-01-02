@@ -45,28 +45,6 @@ export const unlessAskedAhead = (client: QueryClient) =>
   ({ queryHash }: { readonly queryHash: string }): 'always' | false =>
     askedThisVisit.get(client)?.has(queryHash) ? false : 'always';
 
-/**
- * Endpoints whose backend handlers call authentication_setups() and can consume a
- * one-shot terminal service sign-in result (sync.py / web.py). Speculative reads
- * and router preloads must never touch them while a service sign-in is active.
- */
-export function isSignInExclusivePath(path: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(path, 'http://downstream.local');
-  } catch {
-    return false;
-  }
-  const { pathname, searchParams } = url;
-  if (pathname === '/api/busy') {
-    return true;
-  }
-  if (pathname === '/api/status') {
-    return searchParams.get('auth') === '1' || searchParams.get('full') === '1';
-  }
-  return false;
-}
-
 export interface SignInLock {
   begin(owner?: string): () => void;
   end(owner?: string): void;
@@ -155,7 +133,12 @@ export function createSignInLock(): SignInLock {
   };
 }
 
-export const isSignInExclusiveQueryKey = (queryKey: QueryKey): boolean =>
+/**
+ * Endpoints whose backend handlers call authentication_setups() and can consume a
+ * one-shot terminal service sign-in result (sync.py / web.py). Invalidation must
+ * never refetch them while a service sign-in is active.
+ */
+const isSignInExclusiveQueryKey = (queryKey: QueryKey): boolean =>
   queryKey[0] === 'busy' ||
   (queryKey[0] === 'services' && queryKey[1] === 'status' && (queryKey[2] === 'auth' || queryKey[2] === 'full'));
 

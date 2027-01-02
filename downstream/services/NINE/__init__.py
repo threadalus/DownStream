@@ -92,7 +92,6 @@ class NINE(Service):
     def __init__(self, ctx: click.Context, title: str) -> None:
         self.title = title
         self._chapters: dict[str, Chapters] = {}
-        self._license_urls: dict[str, str] = {}
         self._title_license_urls: dict[str, dict[str, str]] = {}
         self._policy_key: str | None = None
         self._access_token: str | None = None
@@ -615,7 +614,6 @@ class NINE(Service):
         self._chapters[video_id] = chapters
         title_license_urls = self.__dict__.setdefault("_title_license_urls", {})
         title_license_urls[video_id] = dict(license_urls)
-        self._license_urls = dict(license_urls)
         if isinstance(title, Episode):
             record_episode_access(
                 title,
@@ -641,9 +639,7 @@ class NINE(Service):
             return False
         return bool(tracks.videos)
 
-    def _resolve_license_urls(self, title: Title_T | None) -> dict[str, str]:
-        if title is None:
-            return self._license_urls
+    def _resolve_license_urls(self, title: Title_T) -> dict[str, str]:
         title_data = getattr(title, "data", None)
         if isinstance(title_data, dict):
             video_id = title_data.get("brightcove_id")
@@ -659,7 +655,7 @@ class NINE(Service):
         challenge: bytes,
         content_type: str,
         *,
-        title: Title_T | None = None,
+        title: Title_T,
     ) -> bytes:
         license_url = self._resolve_license_urls(title).get(system)
         if not license_url:
