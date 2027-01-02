@@ -14,7 +14,7 @@ from pyplayready.system.wrmheader import WRMHeader
 from pywidevine.pssh import PSSH
 
 from tests.downloader.core.test_hls_kid_from_init import KEY_LINE, key_of, no_kid_pssh
-from tests.downloader.core.test_kid_windows import box, encv
+from tests.downloader.core.test_kid_windows import box, encv, full, movie
 from downstream.downloader.core import binaries
 from downstream.downloader.core.drm import PlayReady, Widevine, cenc
 from downstream.downloader.core.drm.verify import PIFF_TENC
@@ -56,13 +56,38 @@ def test_init_kid_reads_a_piff_tenc() -> None:
     assert cenc.init_kid(init(encv(TRACK_KID, piff=True))) == TRACK_KID
 
 
-def test_init_kid_skips_ffprobe_when_tenc_or_piff_has_a_real_kid(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_kid_prefers_the_ffprobe_kid(monkeypatch: pytest.MonkeyPatch) -> None:
+    enc_key_id = base64.b64encode(OTHER_KID.bytes).decode()
+    monkeypatch.setattr(cenc, "ffprobe", lambda data: {"streams": [{"tags": {"enc_key_id": enc_key_id}}]})
+    assert cenc.init_kid(init(encv(TRACK_KID))) == OTHER_KID
+    assert cenc.init_kid(movie(encv(TRACK_KID), encv(OTHER_KID))) == OTHER_KID
+
+
+@pytest.mark.parametrize("piff", [False, True], ids=["tenc", "piff"])
+def test_init_kid_skips_ffprobe_when_the_sample_table_names_one_kid(
+    monkeypatch: pytest.MonkeyPatch, piff: bool
+) -> None:
     def fail_ffprobe(data: bytes) -> dict[str, Any]:
-        raise AssertionError("ffprobe must not run when tenc or PIFF already carries a real KID")
+        raise AssertionError("ffprobe must not run when the sample table names one real KID")
 
     monkeypatch.setattr(cenc, "ffprobe", fail_ffprobe)
-    assert cenc.init_kid(init(encv(TRACK_KID))) == TRACK_KID
-    assert cenc.init_kid(init(encv(TRACK_KID, piff=True))) == TRACK_KID
+    track = movie(encv(UUID(int=0)), encv(TRACK_KID, piff=piff))
+    assert cenc.init_kid(track) == TRACK_KID
+    assert cenc.init_kid(box(b"free", encv(OTHER_KID)) + track) == TRACK_KID
+
+
+def test_init_kid_never_reads_a_stale_kid_outside_the_sample_table() -> None:
+    assert cenc.init_kid(box(b"free", encv(OTHER_KID)) + movie(encv(UUID(int=0)))) is None
+    assert cenc.init_kid(box(b"free", encv(OTHER_KID)) + movie(encv(TRACK_KID), encv(UUID(int=0xC)))) == TRACK_KID
+
+
+def test_init_kid_ignores_a_tenc_too_short_for_a_kid() -> None:
+    short = box(b"schi", full(b"tenc", b"\x00\x00\x01\x08"), box(b"free", bytes(7), b"\x01"))
+    assert cenc.init_kid(movie(box(b"encv", bytes(78), box(b"sinf", short)))) is None
+
+
+def test_init_kid_reads_the_tenc_of_an_incomplete_init_segment() -> None:
+    assert cenc.init_kid(movie(encv(TRACK_KID))[:-1]) == TRACK_KID
 
 
 def test_init_kid_falls_back_to_ffprobe_when_no_real_tenc_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,6 +121,7 @@ def test_init_kid_skips_a_test_pattern_kid(placeholder: UUID, piff: bool) -> Non
 def test_init_kid_skips_a_placeholder_ffprobe_kid(monkeypatch: pytest.MonkeyPatch, placeholder: UUID) -> None:
     enc_key_id = base64.b64encode(placeholder.bytes).decode()
     monkeypatch.setattr(cenc, "ffprobe", lambda data: {"streams": [{"tags": {"enc_key_id": enc_key_id}}]})
+    assert cenc.init_kid(init(encv(TRACK_KID))) == TRACK_KID
     assert cenc.init_kid(init(encv(UUID(int=0)))) is None
 
 
