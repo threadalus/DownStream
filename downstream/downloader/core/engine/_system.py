@@ -275,7 +275,7 @@ class EmbeddedSystem:
                 staging = service_repo.StagedServiceRepos()
 
                 def _cleanup_off_loop() -> None:
-                    with services_module.RELOAD_LOCK:
+                    with staging.hold_for_rollback(), services_module.RELOAD_LOCK:
                         staging.cleanup()
 
                 if drain:
@@ -297,36 +297,53 @@ class EmbeddedSystem:
 
                     config_file = resolved_path if resolved_path and resolved_path.is_file() else None
 
-                    def _reload_services_off_loop() -> tuple[str, ...]:
-                        with services_module.RELOAD_LOCK:
-                            old_paths = {p.parent.stem: p for p in services_module.SERVICES}
-                            old_tags = set(old_paths) | set(services_module.MODULES)
-                            old_commits = dict(services_module.LOADED_COMMITS)
-                            unavailable: dict[str, str] = {}
-                            new_paths_list, new_shadowed = services_module.discover_services(unavailable=unavailable)
-                            new_paths = {p.parent.stem: p for p in new_paths_list}
-                            changed_tags = (
-                                (old_tags ^ set(new_paths))
-                                | {t for t in (set(old_paths) & set(new_paths)) if old_paths[t] != new_paths[t]}
-                                | services_module.restart_reimports(new_paths)
-                            )
-                            changed_tags.difference_update(unavailable)
-                            repo_heads: dict[Path, str | None] = {}
-                            for tag, path in new_paths.items():
-                                if tag in unavailable:
+                    def _reload_services_locked(
+                        prepared: services_module.ResolvedServiceEntries,
+                    ) -> tuple[str, ...]:
+                        old_paths = {p.parent.stem: p for p in services_module.SERVICES}
+                        old_tags = set(old_paths) | set(services_module.MODULES)
+                        old_commits = dict(services_module.LOADED_COMMITS)
+                        unavailable: dict[str, str] = {}
+                        new_paths_list, new_shadowed = services_module.discover_services(
+                            unavailable=unavailable, _resolved=prepared
+                        )
+                        new_paths = {p.parent.stem: p for p in new_paths_list}
+                        changed_tags = (
+                            (old_tags ^ set(new_paths))
+                            | {t for t in (set(old_paths) & set(new_paths)) if old_paths[t] != new_paths[t]}
+                            | services_module.restart_reimports(new_paths)
+                        )
+                        changed_tags.difference_update(unavailable)
+                        repo_heads: dict[Path, str | None] = {}
+                        for tag, path in new_paths.items():
+                            if tag in unavailable:
+                                continue
+                            source = path.parent.parent
+                            if (source / ".git").exists():
+                                if source not in repo_heads:
+                                    repo_heads[source] = service_repo.head(source)
+                                cur_head = repo_heads[source]
+                                if cur_head and old_commits.get(tag) and cur_head != old_commits[tag]:
+                                    changed_tags.add(tag)
+                        services_module.SERVICES[:] = new_paths_list
+                        services_module.SHADOWED[:] = new_shadowed
+                        if changed_tags:
+                            services_module.reload_services(changed_tags, _resolved=prepared)
+                        return tuple(sorted(changed_tags))
+
+                    def _reload_services_off_loop(
+                        staged_repos: list[service_repo.StagedServiceRepo] | None = None,
+                    ) -> tuple[str, ...]:
+                        if staged_repos is not None:
+                            with services_module.RELOAD_LOCK:
+                                prepared = services_module.resolve_staged_service_entries(staged_repos)
+                                return _reload_services_locked(prepared)
+                        while True:
+                            prepared = services_module.resolve_service_entries()
+                            with services_module.RELOAD_LOCK:
+                                if not services_module.matches_resolved_entries(prepared):
                                     continue
-                                source = path.parent.parent
-                                if (source / ".git").exists():
-                                    if source not in repo_heads:
-                                        repo_heads[source] = service_repo.head(source)
-                                    cur_head = repo_heads[source]
-                                    if cur_head and old_commits.get(tag) and cur_head != old_commits[tag]:
-                                        changed_tags.add(tag)
-                            services_module.SERVICES[:] = new_paths_list
-                            services_module.SHADOWED[:] = new_shadowed
-                            if changed_tags:
-                                services_module.reload_services(changed_tags)
-                            return tuple(sorted(changed_tags))
+                                return _reload_services_locked(prepared)
 
                     outcome: ConfigReloadOutcome
                     if config_file is not None:
@@ -363,8 +380,8 @@ class EmbeddedSystem:
                             with ExitStack() as locks:
 
                                 def _promote() -> None:
-                                    locks.enter_context(services_module.RELOAD_LOCK)
                                     locks.enter_context(staging.hold_for_import())
+                                    locks.enter_context(services_module.RELOAD_LOCK)
                                     staging.promote()
 
                                 applied_outcome = server_runtime.apply_config_reload(
@@ -376,12 +393,13 @@ class EmbeddedSystem:
                                 )
                                 changed_tags: tuple[str, ...] = ()
                                 if applied_outcome.applied:
+                                    staged_repos = list(staging.repos) if reload_services else None
                                     if reload_services:
                                         staging.commit()
                                     self._runtime.invalidate_relay_cache()
                                     self._runtime.proxy_refused = ""
                                     if reload_services:
-                                        changed_tags = _reload_services_off_loop()
+                                        changed_tags = _reload_services_off_loop(staged_repos)
                                 elif reload_services:
                                     staging.rollback()
                                 return applied_outcome, changed_tags
