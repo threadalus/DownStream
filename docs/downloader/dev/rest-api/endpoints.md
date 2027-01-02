@@ -458,7 +458,113 @@ Make a download job. It requires `service` and `title_id`. Every other field is 
 
 **Request body.** Every field except `service` and `title_id` is optional. The `dl` fields mirror the flags of the [`dl` command](../../guide/cli-reference.md#dl). This table comes from the OpenAPI description that `/api/docs/` of a running server also shows.
 
-<!-- download-fields -->
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `service` | string | required | Service tag. |
+| `title_id` | string | required | Title identifier. |
+| `profile` | string | `null` | Profile for credentials and cookies. |
+| `quality` | integer[] | `[]` | Resolution(s) to download, such as `[1080]`. An empty list takes the best available, or the lowest with `worst`. An API key with a `server_cdm_max_height` for the service must send a quality at or under that height. |
+| `vcodec` | string / string[] | `[]` | Video codec(s) to download, such as `"HEVC"` or `["AVC", "HEVC"]`. Takes AVC, H.264, H264, HEVC, H.265, H265, VVC, H.266, H266, VC1, VC-1, VP8, VP9, AV1 and LCEVC. |
+| `acodec` | string / string[] | `[]` | Audio codec(s) to download, such as `"AAC"` or `["AAC", "EC3"]`. Takes AAC, AC3, DD, EC3, DD+, EAC3, DDP, AC4, AC-4, OPUS, OGG, VORB, VORBIS, DTS, DTSX, DTS-X, DTSHD, DTS-HD, MPEGH, MPEG-H, AV3A, Audio Vivid, ALAC, FLAC and MP3. |
+| `vbitrate` | integer ≥ 1 | `null` | Video bitrate in kbps. |
+| `abitrate` | integer ≥ 1 | `null` | Audio bitrate in kbps. Omit to inherit the worker default. Send `null` to clear the filter. |
+| `vbitrate_range` | string | `null` | Video bitrate window in kbps as `"MIN-MAX"`, such as `"6000-7000"`. Selects the highest bitrate in the window. Not valid with `vbitrate`. |
+| `abitrate_range` | string | `null` | Audio bitrate window in kbps as `"MIN-MAX"`, such as `"128-256"`. Selects the highest bitrate in the window. Not valid with `abitrate`. Omit to inherit the worker default. Send `null` to clear the filter. |
+| `range` | string[] | `["SDR"]` | Dynamic range(s) to download: SDR, HLG, HDR10, HDR10P, VIVID, DV or HYBRID, in any case. `HDR10+` and `HDR Vivid` are also valid. An API key with a `server_cdm_max_height` for the service cannot send HYBRID. |
+| `channels` | number | `null` | Audio channels, a positive number such as 2.0, 5.1 or 7.1. 5.1 also matches a 6.0 layout. Omit to inherit the worker default. Send `null` to clear the filter. |
+| `no_atmos` | boolean | `false` | Exclude Atmos audio tracks. |
+| `range_priority` | string[] | `null` | Ranges AUTO tries in order when `range` is not sent: DV+HDR10+, DV+HDR10, DV, HDR10+, HDR10, VIVID, HLG, SDR. The service is asked for each, and the best one the title has wins at each resolution. Without a value, the server's `video.range_priority` sets the order; `[]` clears it. |
+| `vcodec_priority` | string[] | `null` | Video codecs AUTO prefers in order when `vcodec` is not sent, as in `["HEVC", "AVC", "OTHER"]`. `OTHER` ranks every unlisted codec. Without a value, the server's `video.codec_priority` sets the order; `[]` clears it. |
+| `acodec_priority` | string[] | `null` | Audio formats AUTO prefers in order: ATMOS and the acodec names, as in `["ATMOS", "EAC3", "AAC"]`. Without a value, the server's `audio.codec_priority` sets the order; `[]` clears it. |
+| `audio_quality_priority` | string[] | `null` | Channel layouts AUTO prefers in order, bitrate breaking ties, as in `["7.1", "5.1", "2.0", "1.0"]`. Without a value, the server's `audio.channel_priority` sets the order; `[]` clears it. |
+| `wanted` | string / string[] | `[]` | Episodes or seasons to download, as a list or as one comma-separated string, such as `["S01E01", "S01E02"]`. Takes the part form `"S01E01.2"` and the air-date forms `"2026-08-11"` and `"2026-08-01:2026-08-31"`. For a music release, a selector is a number in the track list, `"1-5"` or `"1,3,7"`, or `"{disc}x{track}"` such as `"2x3"`. An empty list downloads all titles. |
+| `latest_episode` | boolean | `false` | Download only the most recent episode. |
+| `latest_episodes` | integer ≥ 1 | `null` | Download only the N most recent episodes. It overrides `latest_episode`. |
+| `max_downloads` | integer ≥ 1 | `null` | Stop the job after N titles have downloaded. A title in `skipped_titles` or `already_present` does not count. |
+| `lang` | string[] | `["orig"]` | Languages for video and audio. `orig` is the original language, and a `-` prefix excludes a language, as in `["all", "-es"]`. |
+| `language` | string | `null` | Language tag the service uses, such as `en-GB`. Without `lang`, `a_lang` or `s_lang` it also selects the tracks. Without a value, `services.<TAG>.default_language` sets it. |
+| `country` | string | `null` | Two-letter country code the service uses, such as `AU`. Without a value, `services.<TAG>.default_country` sets it. |
+| `v_lang` | string[] | `[]` | Languages for video tracks only. A `-` prefix excludes a language. |
+| `a_lang` | string[] | `[]` | Languages for audio tracks only. A `-` prefix excludes a language. |
+| `s_lang` | string[] | `["all"]` | Languages for subtitle tracks. A `-` prefix excludes a language, as in `["all", "-es"]`. A missing language gives a warning and the job continues. |
+| `require_audio` | string[] | `[]` | Audio languages that must exist. When one is missing, the job fails, also with `best_available`, or skips the title with `skip_missing`. |
+| `reviewed_tracks` | object | `null` | Reviewed track IDs by part number. Use "0" for an unsplit title and an empty list for an omitted kind. A missing or ambiguous track requires a new review. |
+| `reviewed_video_ids` | object | `null` | Map part numbers to reviewed video IDs for one episode. Use "0" for an unsplit episode. The job stops if the reviewed videos are missing, ambiguous or no longer match the download settings. |
+| `profile_original_audio` | string[] | `null` | Original audio tags among the tracks a streaming profile selected in `a_lang`. Send an empty list if none are original. When present, the worker matches required audio languages to the selected tags, then checks remaining requirements against all listed audio. Explicit regions stay exact. Omit for ordinary downloads. |
+| `require_video` | string[] | `[]` | Video languages that must exist. When one is missing, the job fails, also with `best_available`, or skips the title with `skip_missing`. |
+| `require_subs` | string[] | `[]` | Subtitle languages that must exist. When one is missing, the job fails, or skips the title with `skip_missing`. `s_lang` still selects the subtitles to keep. |
+| `skip_missing` | boolean | `false` | Skip a title that misses a required language or track, and continue with the next title. The `skipped_titles` of the job lists each skip. The job fails when it has one title or skips all titles. |
+| `skip_existing` | boolean | `false` | Skip a variant that the completion archive of this API key records as complete, matched after track selection by service, title ID, quality, range and codec. It does not read the files on disk or compare the audio and subtitle choices. |
+| `force` | boolean | `false` | Ignore the completion archive for this job. The overwrite behaviour does not change. |
+| `forced_subs` | boolean | `false` | Include forced subtitle tracks. |
+| `forced_subs_only` | boolean | `false` | Download forced subtitle tracks and no other subtitle tracks. Implies `forced_subs`. Not valid with `no_subs`, `video_only`, `audio_only` or `chapters_only`. |
+| `forced_s_lang` | string[] | `[]` | Languages for forced subtitles. Implies `forced_subs`. A `-` prefix excludes a language. |
+| `sdh_mode` | `off`, `instead`, `in_addition` | `null` | SDH and CC subtitles. `off` drops them and skips Closed Caption extraction, `instead` keeps them in place of the plain track of their language, and `in_addition` keeps both. Without a value, `subtitle.sdh_mode` sets it, else `in_addition`. |
+| `exact_lang` | boolean | `false` | A language tag without a region never falls back to another variant. A tag with a region is always exact. |
+| `sub_format` | string | `null` | Output subtitle format, such as SRT or VTT, or `original` to keep the source format. |
+| `sub_font` | string | `null` | Font for subtitles converted to ASS. Implies `sub_format` ASS. With another `sub_format`, the request returns `400`. |
+| `subtitle_track_name_template` | string | `null` | Template for muxed subtitle track names, such as `"{name} [{variant}]"`. `""` turns off `subtitle.track_name_template`. |
+| `subtitle_file_name_template` | string | `null` | Template for sidecar and no-mux subtitle file names without the extension, such as `"{base}.{tag}{flag}"`. `""` turns off `subtitle.file_name_template`. |
+| `video_only` | boolean | `false` | Download only video tracks. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI. |
+| `audio_only` | boolean | `false` | Download only audio tracks. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI. |
+| `subs_only` | boolean | `false` | Download only subtitle tracks. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI. |
+| `chapters_only` | boolean | `false` | Download only chapters. Two or more of `video_only`, `audio_only`, `subs_only` and `chapters_only` combine, as on the CLI. |
+| `no_subs` | boolean | `false` | Do not download subtitle tracks. |
+| `skip_subtitle_errors` | boolean | `false` | Skip a subtitle that fails to download and keep the other tracks. |
+| `no_audio` | boolean | `false` | Do not download audio tracks. |
+| `no_chapters` | boolean | `false` | Do not download chapters. |
+| `no_video` | boolean | `false` | Do not download video tracks. |
+| `video_ids` | string[] | `[]` | Explicit video track IDs to download. Replaces video filter matching for this job and fails if any listed ID is missing. An API key with a `server_cdm_max_height` for the service cannot send `video_ids`. |
+| `audio_ids` | string[] | `[]` | Explicit audio track IDs to download. Replaces audio filter matching for this job and fails if any listed ID is missing. |
+| `subtitle_ids` | string[] | `[]` | Explicit subtitle track IDs to download. Replaces subtitle filter matching for this job and fails if any listed ID is missing. |
+| `no_attachments` | boolean | `false` | Do not download or mux attachments, such as cover art or subtitle fonts. |
+| `audio_description` | boolean | `false` | Download audio description tracks. |
+| `audio_description_only` | boolean | `false` | Download audio description tracks and no standard audio tracks. Not valid with `no_audio`, `video_only`, `subs_only` or `chapters_only`. |
+| `slow` | boolean / string / integer[] | `null` | Add a random delay between title downloads. `true` is 60-120 seconds. `"MIN-MAX"` or `[MIN, MAX]` sets the window in seconds, such as `"20-40"`. MIN must be 5 or more and not more than MAX. |
+| `split_audio` | boolean | `null` | Make one output file for each audio codec, instead of one file with all audio. |
+| `skip_dl` | boolean | `false` | Skip the download and get only the content keys. |
+| `license_first` | boolean | `false` | Get the content keys of every track of a title before any track of the title downloads. A licence failure stops the run before that title downloads data. No effect with `skip_dl`. A service with `LICENSE_FIRST` always does this. |
+| `all_drm` | boolean | `false` | License each track with both Widevine and PlayReady. Needs a CDM for each DRM system. A DRM system sends a challenge only for a KID that no key vault has, unless `cdm_only` is true. Not valid with `cdm`, which selects one device. |
+| `export` | boolean | `false` | Export the manifest, DRM init data, keys and track information to a JSON file in the exports directory. |
+| `cdm_only` | boolean | `null` | Get content keys only from the CDM (`true`) or only from key vaults (`false`). With `remote`, `true` licenses each track with the CDM of this server and uses no CDM or key vault of the remote server. |
+| `proxy` | string | `null` | Proxy for all requests. Without `server_proxy` on the API key, it must be a full proxy URI on a public host. With `server_proxy`, it can also be a country code, which the proxy providers of the server resolve. A Control D resolver, `controld://<resolver>@dns.controld.com`, is a full proxy URI: the server runs a forwarder for it. |
+| `no_proxy` | boolean | `false` | Use no proxy. |
+| `no_proxy_download` | boolean | `false` | Use no proxy for the downloads. Manifest, licence and authentication requests still use `proxy`. |
+| `proxy_download` | string | `null` | Proxy for the downloads only, in the same form as `proxy`. Manifest, licence and authentication requests use `proxy`. |
+| `no_folder` | boolean | `false` | Write the files directly in the output directory, with no folder for the title, for every kind of title. |
+| `no_source` | boolean | `false` | Leave the source tag out of the output file name. |
+| `no_mux` | boolean | `false` | Do not mux the tracks into a container file. |
+| `mux_video` | boolean | `null` | Mux video tracks, or save them as separate files beside the muxed file. Without a value, `muxing.mux_video` sets it, else true. |
+| `mux_audio` | boolean | `null` | Mux audio tracks, or save them as separate files beside the muxed file. Without a value, `muxing.mux_audio` sets it, else true. |
+| `mux_subtitles` | boolean | `null` | Mux subtitle tracks, or save them as sidecar files. Without a value, `muxing.mux_subtitles` sets it, else true. |
+| `existing_file_policy` | `replace`, `skip`, `keep_both`, `None` | `null` | When an output file already exists, replace it, skip the new one, or keep both with a numbered name. Without a value, the `existing_file_policy` config option sets it, else `replace`. Skipped paths are reported in `skipped_files` (so a completed job with intentional skips may have an empty `output_files`). |
+| `sample` | boolean / string | `null` | Download a short sample and write it, with a `SAMPLE` tag in the file name, to a `Sample` folder in the output folder. `true` is 60 seconds from 2 minutes in. `"START-END"` is a window in seconds, such as `"0-60"`. |
+| `include_sample` | boolean | `false` | Download the full title, then also cut a 60 second sample from each muxed file into a `Sample` folder next to it. |
+| `workers` | integer ≥ 1 | `null` | Maximum threads for each track download. |
+| `adaptive_workers` | boolean | `false` | Scale the segment workers of each track to the measured CDN throughput, up to the `workers` limit. |
+| `download_processes` | integer ≥ 1 | `1` | Split the segments of a track across this number of processes. Only a large batch uses them. |
+| `continue_downloads` | boolean | `false` | Keep the completed segment files across runs and continue a download that failed before. |
+| `downloads` | integer ≥ 1 | `1` | Number of tracks to download at the same time. |
+| `worst` | boolean | `false` | Select the lowest-bitrate video at each resolution in `quality`, or at the lowest resolution when `quality` is empty. |
+| `best_available` | boolean | `false` | Continue with the best available quality when the requested quality is not available. With `all_drm`, a DRM system that does not license is a warning. An API key with a `server_cdm_max_height` for the service cannot set it. |
+| `generate_dv` | boolean | `false` | With HYBRID in `range`, make Dolby Vision from the HDR10+ metadata or the decoded video when a title has no Dolby Vision track. With HDR10 or HDR10P in `range` and no HYBRID, make it for that base and ignore a Dolby Vision track. With none of the three in `range`, the field has no effect. |
+| `repack` | boolean | `false` | Add a REPACK tag to the output file name. |
+| `tag` | string | `null` | Release group tag. |
+| `tmdb_id` | integer ≥ 1 | `null` | Use this TMDB ID for tagging instead of a title search. Set `enrich` to also take its title, year and original language. Not valid with `imdb_id` or `tvdb_id`. Needs `tmdb_api_key` on the server. |
+| `imdb_id` | string | `null` | Use this IMDB ID for tagging instead of a title search. It must look like `tt1375666`. Set `enrich` to also take its title, year and original language. Not valid with `tmdb_id` or `tvdb_id`. |
+| `tvdb_id` | integer ≥ 1 | `null` | Use this TVDB ID for tagging and episode order instead of a series lookup. Set `enrich` to also take its title, year and original language. Not valid with `tmdb_id` or `imdb_id`. Needs `tvdb_api_key` on the server. |
+| `tvdb_order` | `official`, `dvd`, `absolute`, `alternate`, `regional` | `null` | Renumber the episodes to a TVDB season order. Without a value, the `tvdb_order` config option sets the order. |
+| `continuous_episodes` | boolean | `false` | Number each season on from the season before it, so season two starts at episode 5 after four episodes. Season 0 and episode 0 keep their numbers. `wanted` selects by the new numbers, but the list endpoints show the numbers of the service. |
+| `anilist_id` | integer / string | `null` | Use this AniList ID, a positive integer, for tagging instead of a title search, or a MyAnimeList ID as a string such as `mal:21`. Combines with one of `tmdb_id`, `imdb_id` and `tvdb_id`, which wins over the IDs that AniList maps. Needs no API key. |
+| `enrich` | boolean | `false` | Overwrite the show title, year and original language with those of the external source. Needs one of `tmdb_id`, `imdb_id`, `tvdb_id` or `anilist_id`. |
+| `daily` | boolean | `false` | Treat the title as daily content and fill missing episode air dates from TVDB. The fill needs `enrich` and a TVDB ID. An air date that the service sets stays. |
+| `output_dir` | string | `null` | Output directory for this download, relative to the downloads directory of the server. The server refuses a path that resolves outside it with `400`. |
+| `output_template` | string | `null` | Filename template for this job. Without a value, the configured template for each title kind applies. |
+| `no_cache` | boolean | `false` | Bypass the title cache for this download. |
+| `reset_cache` | boolean | `false` | Clear the title cache before the title lookup. |
+| `remote` | string | `null` | A `remote_services` server name from `GET /api/config`. The service runs through that server (login, titles, tracks, licences); the download still runs on this server. |
+| `client_name` | string | `null` | Names this client on the dashboard of the remote server, as `serve (<client_name>)`. |
+| `cdm` | string | `null` | CDM device name on the server to license with, in place of the `cdm` config mapping. Needs `serve.cdm_overrides` to allow it. |
 
 For a reviewed episode, `reviewed_video_ids` pins each part to the reviewed videos. For example, `{"0": ["v-1"]}` pins an unsplit episode. The web app uses a stable rendition identifier for HLS so a playlist URL can renew. If the job cannot match a reviewed video uniquely or the settings exclude it, the job stops and asks for another review.
 

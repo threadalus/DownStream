@@ -12,10 +12,10 @@ else (track selection, downloading, decryption, muxing, naming).
     operate the CLI. The code of a service is deliberately separate from the
     core, so it can live in its own private repository.
 
-downstream ships one reference service. **EXAMPLE**, at
-`downstream/services/EXAMPLE/`, is a non-runnable showcase of every framework
-feature in a single file. Read it alongside this page. Most snippets below come
-from it.
+The test fixture **EXAMPLE**, at
+`tests/downloader/fixtures/services/EXAMPLE/`, is a non-runnable showcase of every
+framework feature in a single file. Read it alongside this page. Most snippets
+below come from it.
 
 ---
 
@@ -263,7 +263,7 @@ For a login that the user scans with a phone, give the text of the QR code as `q
 the code under it, on the client for a remote session. Give the text that the login API puts in
 the code, such as the login URL. Keep the URL or code in the message too: a
 terminal that cannot draw the code, or a phone that cannot read it, still shows the text.
-`EXAMPLE.scan_login` in `downstream/services/EXAMPLE/` shows the whole flow.
+`EXAMPLE.scan_login` in `tests/downloader/fixtures/services/EXAMPLE/` shows the whole flow.
 
 ```python
 token = self.wait_for_approval(
@@ -810,5 +810,5 @@ downstream-dl dl MYSVC https://myservice.com/watch/abc123
 - [ ] URLs, user agents, and certificates live in `config.yaml`, read through `self.config[...]`.
 - [ ] Multi-file services import their own modules relatively (`from .helpers import x`), so they work when loaded from a repo.
 
-Read `downstream/services/EXAMPLE/` end to end. It annotates every feature
-touched above in one place.
+Read `tests/downloader/fixtures/services/EXAMPLE/` end to end. It annotates every
+feature touched above in one place.

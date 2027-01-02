@@ -552,4 +552,4 @@ knowing when working with subtitle tracks in code:
 The conversion backends (`SubtitleEditBackend`, `SubbyBackend`, `Pysubs2Backend`,
 `PycaptionBackend`) each have a small protocol (`is_available()`, `can_convert()`,
 `rank()`, `convert()`), and downstream tries them in rank order, lowest rank first. See
-[the Tracks API reference](../reference/api/tracks.md) for the full model.
+the [`tracks`](../../../downstream/downloader/core/tracks/) package for the full model.

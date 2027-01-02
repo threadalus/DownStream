@@ -68,7 +68,7 @@ def test_browser_test_selection(changed, expected):
         ({BETA + "test_beta_movies.py"}, "false"),
         ({"frontend/src/App.tsx", BETA + "test_beta_movies.py"}, "false"),
         ({"frontend/src/App.tsx", "downstream/web/web.py"}, "true"),
-        ({"docs/downloader/hooks/download_fields.py"}, "true"),
+        ({"docs/downloader/dev/rest-api/endpoints.md"}, "true"),
         ({"conftest.py"}, "true"),
         ({".github/workflows/ci.yml"}, "true"),
         (set(), "true"),
