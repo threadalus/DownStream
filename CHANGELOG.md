@@ -6,6 +6,12 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.19] - 2027-01-02
+
+### Fixed
+
+- Catch Up downloads were lost if you left the page right after pressing Queue. They now carry on in the background. (#1158)
+
 ## [2.6.18] - 2026-12-30
 
 ### Fixed
