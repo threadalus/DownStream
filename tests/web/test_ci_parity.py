@@ -98,7 +98,7 @@ def test_every_downloader_shard_step_after_the_plan_obeys_it():
         "'packaging'",
     )
     for step in steps[plan + 1 :]:
-        if "wait" in step:  # always runs, GitHub allows no condition on it
+        if step == {"name": "Wait for FFmpeg", "wait": "ffmpeg"}:  # GitHub allows no condition on a wait
             continue
         condition = step.get("if", "")
         if not any(text in condition for text in never_on_a_downloader_shard):
@@ -740,10 +740,11 @@ def test_ci_workflows_lint_and_format_scripts():
         assert expected_format in text, f"{source_name} must include `scripts` in ruff format --check"
 
 
-def test_ci_and_source_install_the_same_ffmpeg():
-    pins = [
-        re.search(r"(https://github\.com/BtbN/FFmpeg-Builds/\S+).*?\b([0-9a-f]{64})\b", text, re.S).groups()
+def test_ci_and_source_install_the_same_checked_ffmpeg():
+    pinned = r'(https://github\.com/BtbN/FFmpeg-Builds/\S+)\n *echo "([0-9a-f]{64})  \S+" \| sha256sum -c -\n'
+    ci, source = (
+        re.findall(pinned, (ROOT / path).read_text(encoding="utf-8"))
         for path in (".github/workflows/ci.yml", ".source/workflows/factory.ts")
-        for text in [(ROOT / path).read_text(encoding="utf-8")]
-    ]
-    assert pins[0] == pins[1]
+    )
+    assert len(ci) == 1
+    assert ci == source
