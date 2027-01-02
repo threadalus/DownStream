@@ -332,7 +332,7 @@ export class SettingsStore {
       saves.push({ ...save, saved: result.saved });
     }
     let current: SettingsConfig | undefined;
-    if (saves.length && Object.keys(draft.fields).length) {
+    if (saves.length) {
       const { config } = await this.runtime.http.request('/api/ui/config', { validate: parseUiConfigPayload });
       if (mineEra !== this.era) return;
       current = asSettingsConfig(config);

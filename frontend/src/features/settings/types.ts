@@ -337,6 +337,11 @@ export function prioOf(value: unknown): string[] {
     .filter(Boolean);
 }
 
+/** As the server stores the cache folder. */
+export function trimCacheDir(value: string): string {
+  return value.trim().replace(/[/\\]+$/, '');
+}
+
 export function normField(name: string, value: unknown): string | boolean | number {
   if (LIST_FIELDS.has(name)) {
     return prioOf(value).join(',');
@@ -346,6 +351,9 @@ export function normField(name: string, value: unknown): string | boolean | numb
   }
   if (NUM_FIELDS.has(name)) {
     return Number(value ?? 0);
+  }
+  if (name === 'cache_dir') {
+    return trimCacheDir(toStr(value));
   }
   return toStr(value);
 }

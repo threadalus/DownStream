@@ -1487,6 +1487,23 @@ def test_reopened_section_uses_its_own_save(downstream, tmp_path, page: Page, wi
         assert server.config()["settings"]["history_days"] == 45
 
 
+def test_leaving_settings_saves_beside_another_clients_change_to_a_different_field(downstream, tmp_path, page: Page):
+    server, sent = reopen_saving_automation(downstream, tmp_path, page, with_history=True)
+    settings_place(page, "Display")
+    change_settings_elsewhere(page, server, sync_every_hours=9)
+    with page.expect_response(lambda r: r.request == sent.request):
+        sent.continue_()
+    with page.expect_response(lambda r: r.request.method == "PUT") as answer:
+        save_on_leaving_settings(page)
+    assert answer.value.status == 200
+    settings = server.config()["settings"]
+    assert {k: settings[k] for k in ("late_warning_hours", "history_days", "sync_every_hours")} == {
+        "late_warning_hours": 38,
+        "history_days": 45,
+        "sync_every_hours": 9,
+    }
+
+
 def hold_reopened_settings_read(page: Page, section: str):
     reads = []
     page.route("**/api/ui/config", lambda route: reads.append(route), times=1)

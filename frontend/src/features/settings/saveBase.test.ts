@@ -5,6 +5,7 @@ import { mergeDraftOver } from './settingsStore';
 import {
   buildSettingsUnits,
   computeWorkerRoutes,
+  normField,
   type SettingsConfig,
   type SettingsDraft,
 } from './types';
@@ -224,6 +225,42 @@ describe('the snapshot for a Settings write', () => {
       expect(body.service_defaults).toEqual({ ...expected.service_defaults, ...routes });
     }
   });
+});
+
+describe('a save beside another client’s change to a different field', () => {
+  const merged = snapshot(37, 9);
+  const both = { sent: edit(original, { late_warning_hours: 37, sync_every_hours: 6 }), saved: snapshot(37, 6) };
+  const routesMerged = snapshot(24);
+  routesMerged.service_defaults = { ATVP: { worker: 'eu' }, DSNP: { worker: 'uk' } };
+  routesMerged.versions['service_defaults'] = 'eu-uk';
+  const reply = (saved: SettingsConfig) => ({ sent, saved });
+
+  it.each([
+    ['merged into the reply', maintenance, reply(merged), merged],
+    ['merged into the reply, with sections read at different versions',
+      { ...edit(original, { ...typed, ...sync, ...history }), observed: { history_days: newer } },
+      reply(snapshot(37, 4, 41)), snapshot(37, 4, 41)],
+    ['made after the reply to a field the save also sent', edit(original, sync), both, snapshot(50, 6)],
+    ['merged into the reply to a route save', edit(original, {}, { ATVP: 'us' }),
+      { ...routed, saved: routesMerged }, routesMerged],
+  ])('is kept when %s', (_, draft, previous, current) => {
+    expect(chooseSaveBase(draft, previous, current)).toBe(previous.saved);
+  });
+
+  it('is still refused when the change is to the field being saved', () => {
+    const conflict = snapshot(37, 4, 55);
+    const base = chooseSaveBase(maintenance, reply(conflict), conflict);
+    expect(base).toBe(original);
+    expect([base?.settings.history_days, conflict.settings.history_days]).toEqual([30, 55]);
+  });
+});
+
+it.each([
+  ['/srv/cache/', '/srv/cache'],
+  [' C:\\cache\\ ', 'C:\\cache'],
+  [undefined, ''],
+])('compares the cache folder %s as the server stores it', (typed, stored) => {
+  expect(normField('cache_dir', typed)).toBe(stored);
 });
 
 it('keeps the older field’s snapshot and replaces the one for a field edited again', () => {
