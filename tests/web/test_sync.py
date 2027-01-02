@@ -13617,14 +13617,6 @@ def test_direct_remaining_child_waits_for_slot(tmp_path, monkeypatch, restart):
     assert store.get_job(batch).state == "completed"
 
 
-def test_notifications_are_in_english_whatever_language_was_chosen_before():
-    from downstream.web import i18n
-
-    assert i18n.languages() == ["en"]
-    message = "Downloaded: Silo S02E03\nImported by Sonarr."
-    assert i18n.tr_lines(message, "fr") == message and i18n.tr_lines(message, "en") == message
-
-
 def test_a_run_and_a_queued_episode_carry_the_episode_title(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

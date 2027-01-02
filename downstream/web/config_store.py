@@ -78,7 +78,6 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "radarr_downloads": "",
     "country": "AU",
     "timezone": "Australia/Melbourne",
-    "language": "en",
     "tmdb_api_key": "",
     "sync_every_hours": 2,
     "auto_days": 14,
