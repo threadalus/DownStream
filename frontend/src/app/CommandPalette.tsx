@@ -3,7 +3,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../ui/index';
 import { closeNativeDialog, openNativeDialog } from '../features/library/libraryState';
 import { useAppState, useSync } from './AppRuntimeContext';
-import { useNavigation, type CommandAction } from './NavigationContext';
+import {
+  useCommandProviderVersion,
+  useNavigation,
+  useNavigationState,
+  type CommandAction,
+} from './NavigationContext';
 
 
 function CommandPaletteDialog() {
@@ -15,8 +20,8 @@ function CommandPaletteDialog() {
     openBell,
     openGlobalSearch,
     getCommandItems,
-    commandProviderVersion,
   } = useNavigation();
+  const commandProviderVersion = useCommandProviderVersion();
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -252,7 +257,8 @@ function CommandPaletteDialog() {
 }
 
 export function CommandPalette() {
-  const { overlay, openCommandPalette, closeCommandPalette } = useNavigation();
+  const { overlay } = useNavigationState();
+  const { openCommandPalette, closeCommandPalette } = useNavigation();
   const isOpen = overlay.kind === 'command-palette';
 
   // Global Cmd+K / Ctrl+K shortcut (ignored during IME composition or when another dialog is open).

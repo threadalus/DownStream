@@ -78,6 +78,26 @@ function activitySession(fetchImpl: typeof fetch) {
 }
 
 describe('session-scoped live SSE and counts controller', () => {
+  it('tells listeners about counts only when one changes', async () => {
+    const base = { running: 1, queued: 2, approvals: [], audio_questions: 0, unread: 3 };
+    const answers = [base, { ...base, approvals: [] }, { ...base, unread: 4 }];
+    const { session, live } = activitySession(vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(jsonResponse(answers.shift()))));
+    const heard = vi.fn();
+    live.subscribeCounts(heard);
+
+    await live.askCounts();
+    const held = live.getCounts();
+    await live.askCounts();
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(live.getCounts()).toBe(held);
+    await live.askCounts();
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(live.getCounts()?.unread).toBe(4);
+    live.dispose();
+    session.dispose();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });

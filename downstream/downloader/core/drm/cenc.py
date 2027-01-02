@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import struct
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
@@ -20,7 +21,7 @@ from downstream.downloader.core.config import config
 from downstream.downloader.core.constants import AnyTrack
 from downstream.downloader.core.drm import key_args as drm_key_args
 from downstream.downloader.core.drm.decrypters import decrypt_cenc, mp4decrypt, shaka_decrypt
-from downstream.downloader.core.drm.verify import PIFF_TENC, TENC, has_encrypted_entry, walk
+from downstream.downloader.core.drm.verify import PIFF_TENC, TENC, has_encrypted_entry, sample_entries, walk
 from downstream.downloader.core.session import AnySession
 from downstream.downloader.core.utilities import get_boxes
 from downstream.downloader.core.utils import run_proxy
@@ -73,13 +74,43 @@ def key_data(key: Any) -> str:
     return str(key.uri.split(",")[-1])
 
 
-def init_kid(init_data: bytes) -> UUID | None:
-    """The track's own KID: the first real KID of FFprobe's enc_key_id, then of the tenc, then of the PIFF tenc.
+def _tenc_kid(init_data: bytes) -> UUID | None:
+    """First real KID in a standard ISO/IEC 23001-7 ``tenc`` box of ``init_data``."""
+    data_len = len(init_data)
+    at = init_data.find(b"tenc", 4)
+    while at != -1:
+        box_start = at - 4
+        size = int.from_bytes(init_data[box_start:at], "big")
+        if 32 <= size <= data_len - box_start and init_data[at + 4] in (0, 1):
+            kid = UUID(bytes=init_data[at + 12 : at + 28])
+            if kid not in PLACEHOLDER_KIDS:
+                return kid
+            at = init_data.find(b"tenc", box_start + size + 4)
+        else:
+            at = init_data.find(b"tenc", at + 4)
+    return None
 
-    A pssh box is no source, because it can name the KIDs of other renditions too. The PIFF box is read by
-    offset, and only when its AlgorithmID is not 0 (clear): pymp4 parses it but cannot build it again, so
-    ``get_boxes`` raises on it. Without FFprobe it starts at the tenc KID.
+
+def init_kid(init_data: bytes) -> UUID | None:
+    """The track's own KID: the one real KID of the sample table, else FFprobe's enc_key_id, else the first real tenc.
+
+    A pssh box is no source, because it can name the KIDs of other renditions too. FFprobe, which reports
+    enc_key_id for WebM, starts only when the sample table is missing or cut short, or names no real KID or several.
+    The last resort finds the tenc, then the PIFF tenc, by offset. It looks inside the sample table when there is
+    one, because padding can hold a stale tenc. A PIFF tenc counts only when its AlgorithmID is not 0 (clear).
     """
+    tables: list[bytes] = []
+    kids: set[UUID | None] = set()
+    try:
+        for kind, body, end in walk(init_data):
+            if kind == b"stsd":
+                tables.append(init_data[body:end])
+                kids.update(sample_entries(init_data, body, end)[0])
+    except (struct.error, RecursionError):
+        kids.clear()
+    kids -= {None, *PLACEHOLDER_KIDS}
+    if len(kids) == 1:
+        return kids.pop()
     try:
         probe = ffprobe(init_data)
     except OSError:
@@ -88,16 +119,16 @@ def init_kid(init_data: bytes) -> UUID | None:
         enc_key_id = stream.get("tags", {}).get("enc_key_id")
         if enc_key_id and (probe_kid := UUID(bytes=base64.b64decode(enc_key_id))) not in PLACEHOLDER_KIDS:
             return probe_kid
-    for tenc in get_boxes(init_data, b"tenc"):
-        if tenc.key_ID not in PLACEHOLDER_KIDS:
-            return tenc.key_ID
+    data = b"".join(tables) or init_data
+    if (kid := _tenc_kid(data)) is not None:
+        return kid
     marker = b"uuid" + PIFF_TENC
-    at = init_data.find(marker)
+    at = data.find(marker)
     while at != -1:
-        kid = init_data[at + 28 : at + 44]
-        if len(kid) == 16 and UUID(bytes=kid) not in PLACEHOLDER_KIDS and init_data[at + 26]:
-            return UUID(bytes=kid)
-        at = init_data.find(marker, at + 1)
+        piff_kid = data[at + 28 : at + 44]
+        if len(piff_kid) == 16 and (parsed := UUID(bytes=piff_kid)) not in PLACEHOLDER_KIDS and data[at + 26]:
+            return parsed
+        at = data.find(marker, at + 1)
     return None
 
 

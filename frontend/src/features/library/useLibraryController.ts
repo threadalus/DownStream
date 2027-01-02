@@ -1,4 +1,5 @@
 import {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -13,27 +14,42 @@ import type { ContextMenuState } from './LibraryContextMenu';
 import {
   DEFAULT_LIBRARY_SORT,
   captureScrollAnchor,
+  captureShelfWindow,
   computeTopVisibleIndex,
+  createLibraryPosition,
+  filterAndSortLibrary,
   getViewportBounds,
+  itemsFromTop,
   readLibraryState,
   restoreScrollAnchor,
+  shelfItems,
   writeLibraryState,
+  type LibraryFilterCriteria,
   type LibraryKind,
+  type LibraryPosition,
   type LibrarySortKey,
+  type LibrarySortableItem,
   type LibraryViewMode,
   type ReleaseDateBucket,
   type ScrollAnchorSnapshot,
+  type SelectOption,
 } from './libraryState';
 
 const LIBRARY_BATCH_SIZE = 48;
+/** Enough posters for the first screen of a large monitor. The rest load as they come near. */
+const EAGER_POSTERS = 24;
+/** Titles added each side at a time while a returned-to shelf fills in, and the pause that lets scrolling go first. */
+const FILL_BATCH_SIZE = 24;
+const FILL_PAUSE_MS = 32;
 
-export interface UseLibraryControllerOptions {
+export interface UseLibraryControllerOptions<T extends LibrarySortableItem> {
   readonly kind: LibraryKind;
   readonly routePath: '/series' | '/movies';
   readonly storageKey: string;
   readonly validStatuses: readonly string[];
   readonly ready: boolean;
-  readonly itemCount: number;
+  readonly records: readonly T[];
+  readonly serviceOptions: readonly SelectOption[];
   readonly rootRef: RefObject<HTMLDivElement | null>;
   readonly listRef: RefObject<HTMLDivElement | null>;
   readonly searchInputRef: RefObject<HTMLInputElement | null>;
@@ -42,10 +58,17 @@ export interface UseLibraryControllerOptions {
   readonly onOpenQuickPicker: (key: string) => void;
 }
 
-export interface LibraryController {
+export interface LibraryController<T extends LibrarySortableItem> {
+  /** The filters and sort in force. A service no title has any more counts as no filter. */
+  readonly criteria: LibraryFilterCriteria;
+  readonly visibleRecords: readonly T[];
+  /** The visible titles to draw now. */
+  readonly drawnRecords: readonly T[];
+  readonly isEager: (drawnIndex: number) => boolean;
+  /** For the last title drawn: asks for the next batch as it comes near. */
+  readonly observeLastItem: ((item: HTMLElement | null) => (() => void) | undefined) | undefined;
   readonly query: string;
   readonly setQuery: (next: string) => void;
-  readonly service: string;
   readonly setService: (next: string) => void;
   readonly status: string;
   readonly setStatus: (next: string) => void;
@@ -73,10 +96,7 @@ export interface LibraryController {
     title: string,
   ) => void;
   readonly handleOpenTitleAnchor: (key: string) => void;
-  readonly renderLimit: number;
-  readonly observeLastItem: (item: HTMLElement | null) => (() => void) | undefined;
-  readonly topVisibleIndex: number;
-  readonly showBackToTop: boolean;
+  readonly position: LibraryPosition;
   readonly scrollToTop: () => void;
   readonly resetFilters: () => void;
   readonly clearAllFiltersAndQuery: () => void;
@@ -104,35 +124,21 @@ function findFirstInViewportLink(
   const style = getComputedStyle(sc);
   const padTop = parseFloat(style.scrollPaddingTop) || 0;
   const padBottom = parseFloat(style.scrollPaddingBottom) || 0;
-  const items = Array.from(list.querySelectorAll<HTMLElement>('[data-item-key]'));
-  const paddedCard = items.find((item) => {
-    const r = item.getBoundingClientRect();
-    return r.top >= top + padTop - 1 && r.bottom <= bottom - padBottom + 1;
-  });
-  if (paddedCard) {
-    const link = paddedCard.querySelector<HTMLElement>('.lib-open');
-    if (link) {
-      return link;
-    }
+  const within = (el: HTMLElement, from: number, to: number) => {
+    const r = el.getBoundingClientRect();
+    return r.top >= from - 1 && r.bottom <= to + 1;
+  };
+  const links: HTMLElement[] = [];
+  for (const item of itemsFromTop(sc, list)) {
+    if (links.length > 0 && item.getBoundingClientRect().top >= bottom) break;
+    const link = item.querySelector<HTMLElement>('.lib-open');
+    if (!link) continue;
+    if (within(item, top + padTop, bottom - padBottom)) return link;
+    links.push(link);
   }
-  const links = Array.from(list.querySelectorAll<HTMLElement>('[data-item-key] .lib-open'));
-  const paddedVisible = links.find((link) => {
-    const r = link.getBoundingClientRect();
-    return r.top >= top + padTop - 1 && r.bottom <= bottom - padBottom + 1;
-  });
-  if (paddedVisible) {
-    return paddedVisible;
-  }
-  const fullyVisible = links.find((link) => {
-    const r = link.getBoundingClientRect();
-    return r.top >= top - 1 && r.bottom <= bottom + 1;
-  });
   return (
-    fullyVisible ??
-    links.find((link) => {
-      const r = link.getBoundingClientRect();
-      return r.bottom > top + 1 && r.top < bottom - 1;
-    }) ??
+    links.find((link) => within(link, top + padTop, bottom - padBottom)) ??
+    links.find((link) => within(link, top, bottom)) ??
     links[0] ??
     null
   );
@@ -148,20 +154,21 @@ function isElementInScrollViewport(
   return r.top >= top - 1 && r.bottom <= bottom + 1;
 }
 
-export function useLibraryController({
+export function useLibraryController<T extends LibrarySortableItem>({
   kind,
   routePath,
   storageKey,
   validStatuses,
   ready,
-  itemCount,
+  records,
+  serviceOptions,
   rootRef,
   listRef,
   searchInputRef,
   getTitleByKey,
   onOpenDetails,
   onOpenQuickPicker,
-}: UseLibraryControllerOptions): LibraryController {
+}: UseLibraryControllerOptions<T>): LibraryController<T> {
   const {
     saveReturnAnchor,
     peekReturnAnchor,
@@ -184,19 +191,38 @@ export function useLibraryController({
   const [selecting, setSelecting] = useState(initial.selectedIds.length > 0);
   const [sortFilterOpen, setSortFilterOpen] = useState(false);
   const [batchReviewOpen, setBatchReviewOpen] = useState(false);
-  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [contextMenu, setContextMenu] = useState<Omit<ContextMenuState, 'isSelected'> | null>(null);
+  const [returning] = useState(() => (peekReturnAnchor(routePath)?.scrollTop ?? initial.scroll) > 0);
   const [renderLimit, setRenderLimit] = useState(() => {
-    const savedTop = peekReturnAnchor(routePath)?.scrollTop ?? initial.scroll;
-    if (savedTop === 0) {
-      return LIBRARY_BATCH_SIZE;
-    }
-    return initial.renderLimit ?? Number.MAX_SAFE_INTEGER;
+    return returning ? initial.renderLimit ?? Number.MAX_SAFE_INTEGER : LIBRARY_BATCH_SIZE;
   });
+  const effectiveService = serviceOptions.some((option) => option.value === service) ? service : '';
+  const criteria = useMemo<LibraryFilterCriteria>(
+    () => ({ q: query, service: effectiveService, status, dateBucket, sort }),
+    [query, effectiveService, status, dateBucket, sort],
+  );
+  const visibleRecords = useMemo(() => filterAndSortLibrary(records, criteria), [records, criteria]);
+  const total = visibleRecords.length;
+
+  // A shelf returned to draws the rows in view first, with space for the others, then fills in around them.
+  const shelfKey = [query, service, status, dateBucket, sort, view].join('\0');
+  const [drawn, setDrawn] = useState(() =>
+    returning && initial.shelf?.width === window.innerWidth ? { ...initial.shelf, shelfKey } : null,
+  );
+  const filling = ready && drawn?.shelfKey === shelfKey && drawn.total === total ? drawn : null;
+  const heldRef = useRef(drawn ?? { start: 0, end: 0, above: 0, below: 0 });
+  const [eager] = useState(() => (drawn ? { start: drawn.start, end: drawn.end } : { start: 0, end: EAGER_POSTERS }));
+  const isEager = (drawnIndex: number) => {
+    const index = (filling?.start ?? 0) + drawnIndex;
+    return index >= eager.start && index < eager.end;
+  };
+  const drawnRecords = filling
+    ? visibleRecords.slice(filling.start, filling.end)
+    : visibleRecords.slice(0, renderLimit);
   const observeLastItem = useCallback((item: HTMLElement | null) => {
     if (!item) {
       return;
     }
-    const root = getScrollContainer(item);
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.at(-1)?.isIntersecting) {
@@ -204,17 +230,20 @@ export function useLibraryController({
           setRenderLimit((limit) => limit + LIBRARY_BATCH_SIZE);
         }
       },
-      { root, rootMargin: `0px 0px ${String(root?.clientHeight ?? 0)}px` },
+      { root: getScrollContainer(item), rootMargin: '0px 0px 100%' },
     );
     observer.observe(item);
     return () => {
       observer.disconnect();
     };
   }, []);
-  const [topVisibleIndex, setTopVisibleIndex] = useState(0);
-  const [showBackToTop, setShowBackToTop] = useState(false);
+  const [position] = useState(createLibraryPosition);
 
   const selectedIds = useMemo(() => new Set(selectedList), [selectedList]);
+  const menu = useMemo(
+    () => contextMenu && { ...contextMenu, isSelected: selectedIds.has(contextMenu.key) },
+    [contextMenu, selectedIds],
+  );
 
   const lastKeyRef = useRef<string | null>(null);
   const wasItemFocusedRef = useRef(false);
@@ -226,9 +255,21 @@ export function useLibraryController({
   const resizingRef = useRef(false);
   const resizeTimerRef = useRef<number | null>(null);
 
-  const persistRef = useRef<() => void>(() => {});
+  const notePosition = useCallback((sc: HTMLElement, list: HTMLElement | null) => {
+    position.set(
+      list ? heldRef.current.start + computeTopVisibleIndex(sc, list) : position.get().topIndex,
+      sc.scrollTop >= 60,
+    );
+  }, [position]);
+
+  const persistRef = useRef<(leaving?: boolean) => void>(() => {});
   useEffect(() => {
-    persistRef.current = () => {
+    persistRef.current = (leaving = false) => {
+      const sc = getScrollContainer(rootRef.current);
+      const list = listRef.current;
+      const shelf = leaving && scrollRestoredRef.current && sc && list && sc.scrollTop > 0
+        ? captureShelfWindow(sc, list, heldRef.current, total, wasItemFocusedRef.current ? lastKeyRef.current : null)
+        : null;
       writeLibraryState(storageKey, {
         q: query,
         service,
@@ -239,10 +280,11 @@ export function useLibraryController({
         selectedIds: selectedList,
         renderLimit,
         scroll: scrollRestoredRef.current ? lastScrollTopRef.current : initial.scroll,
+        ...(shelf ? { shelf } : {}),
       });
     };
     persistRef.current();
-  }, [storageKey, query, service, status, dateBucket, sort, view, selectedList, renderLimit, initial.scroll]);
+  }, [storageKey, query, service, status, dateBucket, sort, view, selectedList, renderLimit, total, initial.scroll, rootRef, listRef]);
 
   // Defer anchor consumption to a microtask so AppShell's passive effect sees the anchor
   // and skips focusing <h1>, while we restore once library items are in the DOM.
@@ -284,7 +326,7 @@ export function useLibraryController({
         : null;
     let item = active && list.contains(active) && isValid(active) ? active : null;
     if (!item) {
-      for (const el of list.querySelectorAll<HTMLElement>('[data-item-key]')) {
+      for (const el of itemsFromTop(sc, list)) {
         if (isValid(el)) {
           item = el;
           break;
@@ -306,15 +348,14 @@ export function useLibraryController({
     if (!sc) {
       return;
     }
-    setShowBackToTop(sc.scrollTop >= 60);
     if (scrollRestoredRef.current) {
       lastScrollTopRef.current = sc.scrollTop;
     }
+    notePosition(sc, sc.clientHeight > 0 ? list : null);
     if (list && sc.clientHeight > 0) {
-      setTopVisibleIndex(computeTopVisibleIndex(sc, list));
       rememberResizeAnchor();
     }
-  }, [listRef, rememberResizeAnchor, rootRef]);
+  }, [listRef, notePosition, rememberResizeAnchor, rootRef]);
 
   useEffect(() => {
     if (!ready || scrollRestoredRef.current) {
@@ -367,8 +408,7 @@ export function useLibraryController({
         }
       }
       if (sc && list) {
-        setShowBackToTop(sc.scrollTop >= 60);
-        setTopVisibleIndex(computeTopVisibleIndex(sc, list));
+        notePosition(sc, list);
         rememberResizeAnchor();
       }
     });
@@ -376,7 +416,74 @@ export function useLibraryController({
       cancelled = true;
       cancelAnimationFrame(raf);
     };
-  }, [ready, routePath, initial.scroll, consumeReturnAnchor, rememberResizeAnchor, listRef, rootRef, searchInputRef]);
+  }, [ready, routePath, initial.scroll, consumeReturnAnchor, notePosition, rememberResizeAnchor, listRef, rootRef, searchInputRef]);
+
+  // Trades the space kept for titles not drawn yet for the titles themselves, leaving those in view where they are.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const held = heldRef.current;
+    if (!ready || !list || (!filling && !held.above && !held.below)) {
+      return;
+    }
+    const start = filling?.start ?? 0;
+    const end = filling?.end ?? 0;
+    let above = filling ? held.above : 0;
+    let below = filling ? held.below : 0;
+    let drift = 0;
+    const grew = drawn === null || (filling !== null && (start !== held.start || end !== held.end));
+    if (grew) {
+      const items = shelfItems(list);
+      const edge = (index: number, side: 'top' | 'bottom') => items.at(index)?.getBoundingClientRect()[side] ?? 0;
+      const addedAbove = edge(held.start - start, 'top') - edge(0, 'top');
+      const addedBelow = edge(items.length - 1, 'bottom') - edge(held.end - start - 1, 'bottom');
+      above = start > 0 ? Math.max(0, held.above - addedAbove) : 0;
+      below = filling ? Math.max(0, held.below - addedBelow) : 0;
+      drift = held.above - addedAbove - above;
+    }
+    heldRef.current = { start, end, above, below };
+    // The space already accounts for what was added, so the browser's own scroll anchoring would count it twice.
+    list.style.setProperty('overflow-anchor', 'none');
+    list.style.paddingTop = `${String(above)}px`;
+    list.style.paddingBottom = `${String(below)}px`;
+    const sc = getScrollContainer(rootRef.current);
+    if (drift && sc) {
+      sc.scrollTop -= drift;
+    }
+    if (filling) {
+      return;
+    }
+    const settled = window.setTimeout(() => {
+      list.style.removeProperty('overflow-anchor');
+    }, FILL_PAUSE_MS);
+    return () => {
+      window.clearTimeout(settled);
+      list.style.removeProperty('overflow-anchor');
+    };
+  }, [drawn, filling, ready, listRef, rootRef]);
+
+  useEffect(() => {
+    if (!filling) {
+      if (!ready || !drawn) {
+        return;
+      }
+      // Filtered, sorted or changed while filling in: it is drawn in full now, so going back must not resume it.
+      const dropped = window.setTimeout(() => { setDrawn(null); }, 0);
+      return () => {
+        window.clearTimeout(dropped);
+      };
+    }
+    const timer = window.setTimeout(() => {
+      const step = Math.ceil(FILL_BATCH_SIZE / filling.columns) * filling.columns;
+      const start = Math.max(0, filling.start - step);
+      const end = Math.min(renderLimit, filling.total, filling.end + step);
+      startTransition(() => {
+        setDrawn(start === 0 && end >= Math.min(renderLimit, filling.total) ? null : { ...filling, start, end });
+      });
+    }, FILL_PAUSE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [drawn, filling, ready, renderLimit]);
 
   useEffect(() => {
     if (!ready) {
@@ -388,7 +495,7 @@ export function useLibraryController({
     return () => {
       cancelAnimationFrame(raf);
     };
-  }, [ready, itemCount, view, updateScrollPosition]);
+  }, [ready, records.length, view, updateScrollPosition]);
 
   useLayoutEffect(() => {
     const snapshot = pendingViewAnchorRef.current;
@@ -403,10 +510,9 @@ export function useLibraryController({
     }
     restoreScrollAnchor(sc, list, snapshot);
     lastScrollTopRef.current = sc.scrollTop;
-    setShowBackToTop(sc.scrollTop >= 60);
-    setTopVisibleIndex(computeTopVisibleIndex(sc, list));
+    notePosition(sc, list);
     rememberResizeAnchor();
-  }, [view, rememberResizeAnchor, listRef, rootRef]);
+  }, [view, notePosition, rememberResizeAnchor, listRef, rootRef]);
 
   useLayoutEffect(() => {
     const sc = getScrollContainer(rootRef.current);
@@ -449,7 +555,7 @@ export function useLibraryController({
       }, 150);
     };
     const onPageHide = () => {
-      persistRef.current();
+      persistRef.current(true);
     };
     const root = rootRef.current;
     const onTouchTile = (event: PointerEvent) => {
@@ -488,7 +594,7 @@ export function useLibraryController({
       if (resizeTimerRef.current !== null) {
         window.clearTimeout(resizeTimerRef.current);
       }
-      persistRef.current();
+      persistRef.current(true);
     };
   }, [updateScrollPosition, rememberResizeAnchor, listRef, rootRef]);
 
@@ -579,15 +685,9 @@ export function useLibraryController({
     (event: MouseEvent<HTMLElement>, key: string, title: string) => {
       event.preventDefault();
       lastKeyRef.current = key;
-      setContextMenu({
-        key,
-        title,
-        x: event.clientX,
-        y: event.clientY,
-        isSelected: selectedIds.has(key),
-      });
+      setContextMenu({ key, title, x: event.clientX, y: event.clientY });
     },
-    [selectedIds],
+    [],
   );
 
   const closeContextMenu = useCallback(() => {
@@ -662,7 +762,6 @@ export function useLibraryController({
           title,
           x: rect.left + 16,
           y: rect.bottom + 4,
-          isSelected: selectedIds.has(key),
         });
       }
     };
@@ -677,7 +776,6 @@ export function useLibraryController({
     toggleSelected,
     onOpenQuickPicker,
     getTitleByKey,
-    selectedIds,
     listRef,
   ]);
 
@@ -790,9 +888,12 @@ export function useLibraryController({
   ]);
 
   return {
+    criteria,
+    visibleRecords,
+    drawnRecords,
+    isEager,
     query,
     setQuery,
-    service,
     setService,
     status,
     setStatus,
@@ -812,14 +913,12 @@ export function useLibraryController({
     setSortFilterOpen,
     batchReviewOpen,
     setBatchReviewOpen,
-    contextMenu,
+    contextMenu: menu,
     closeContextMenu,
     handleItemContextMenu,
     handleOpenTitleAnchor,
-    renderLimit,
-    observeLastItem,
-    topVisibleIndex,
-    showBackToTop,
+    observeLastItem: !filling && renderLimit < total ? observeLastItem : undefined,
+    position,
     scrollToTop,
     resetFilters,
     clearAllFiltersAndQuery,

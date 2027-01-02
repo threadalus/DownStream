@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -90,15 +91,20 @@ export interface OpenCommandPaletteOptions {
   returnFocus?: HTMLElement | null;
 }
 
-export interface NavigationContextValue {
+/** What the shell draws from. Screens read useNavigation, so opening a panel never draws them again. */
+export interface NavigationState {
   readonly overlay: ActiveOverlay;
   readonly lastLibraryTab: LibraryTab;
-  readonly activeTitleLabel: string | null;
-  readonly setActiveTitleLabel: (label: string | null) => void;
   readonly nextSyncLabel: string | null;
-  readonly setNextSyncLabel: (label: string | null) => void;
   readonly staleUpdateMessage: string | null;
   readonly updateBannerCollapsed: boolean;
+  readonly pendingSearchItemSelector: string | null;
+}
+
+/** Every function here keeps its identity for the life of the provider. */
+export interface NavigationContextValue {
+  readonly setActiveTitleLabel: (label: string | null) => void;
+  readonly setNextSyncLabel: (label: string | null) => void;
   readonly dismissUpdateForLater: () => void;
   readonly reviewUpdate: () => void;
   readonly reloadApp: () => void;
@@ -108,8 +114,6 @@ export interface NavigationContextValue {
   readonly setBellSubview: (subview: BellSubview) => void;
   readonly openGlobalSearch: (options?: OpenGlobalSearchOptions) => void;
   readonly closeGlobalSearch: (options?: CloseOverlayOptions) => void;
-  readonly updateGlobalSearch: (patch: { query?: string; scrollTop?: number }) => void;
-  readonly pendingSearchItemSelector: string | null;
   readonly clearPendingSearchItemSelector: () => void;
   readonly openCommandPalette: (options?: OpenCommandPaletteOptions) => void;
   readonly closeCommandPalette: (options?: CloseOverlayOptions) => void;
@@ -119,9 +123,11 @@ export interface NavigationContextValue {
   readonly goBackTo: (fallbackPath: string) => void;
   readonly registerCommandProvider: (id: string, getItems: () => CommandAction[]) => () => void;
   readonly getCommandItems: () => CommandAction[];
-  readonly commandProviderVersion: number;
+  readonly subscribeCommandProviders: (listener: () => void) => () => void;
+  readonly getCommandProviderVersion: () => number;
 }
 
+const NavigationStateContext = createContext<NavigationState | null>(null);
 const NavigationContext = createContext<NavigationContextValue | null>(null);
 
 /** The path of the title a page belongs to: /series/1 for each of that series' pages. */
@@ -267,16 +273,16 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
   }, [overlay]);
 
   const [storedLibraryTab, setStoredLibraryTab] = useState<LibraryTab>(readStoredLibraryTab);
-  const [rawTitleLabel, setRawTitleLabel] = useState<string | null>(null);
   const [nextSyncLabel, setNextSyncLabel] = useState<string | null>(null);
   const [preloadUpdateMessage, setPreloadUpdateMessage] = useState<string | null>(null);
   const [updateBannerCollapsed, setUpdateBannerCollapsed] = useState(false);
   const [pendingSearchItemSelector, setPendingSearchItemSelector] = useState<string | null>(null);
-  const [commandProviderVersion, setCommandProviderVersion] = useState(0);
 
   const anchorsRef = useRef<Map<string, ReturnAnchor>>(new Map());
   const earlierSearches = useRef<{ routeKey: string; search: GlobalSearchReturnState }[]>([]);
   const providersRef = useRef<Map<string, () => CommandAction[]>>(new Map());
+  const providerVersionRef = useRef(0);
+  const providerListenersRef = useRef(new Set<() => void>());
 
   const getScrollContainer = useCallback((): HTMLElement | null => {
     if (scrollRef?.current) {
@@ -350,8 +356,6 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
     });
   }, [router]);
 
-  const activeTitleLabel = titlePath(pathname) ? rawTitleLabel : null;
-
   // Clear persisted ds:return:title when navigating off detail routes.
   useEffect(() => {
     if (!titlePath(pathname)) {
@@ -366,21 +370,18 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
       earlierSearches.current = [];
       setOverlay({ kind: 'none' });
       setNextSyncLabel(null);
-      setRawTitleLabel(null);
       setPendingSearchItemSelector(null);
     });
   }, [runtime]);
 
   const setActiveTitleLabel = useCallback(
     (label: string | null) => {
-      setRawTitleLabel(label);
-      if (titlePath(pathname)) {
+      // A title's page names it as it mounts, before the router reports the move as resolved.
+      if (label === null || titlePath(router.state.location.pathname)) {
         writeReturnTitle(label);
-      } else if (label === null) {
-        writeReturnTitle(null);
       }
     },
-    [pathname],
+    [router],
   );
 
   const stateUpdateMessage = useMemo(
@@ -486,18 +487,6 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
     }
   }, []);
 
-  const updateGlobalSearch = useCallback((patch: { query?: string; scrollTop?: number }) => {
-    setOverlay((prev) =>
-      prev.kind === 'global-search'
-        ? {
-            ...prev,
-            ...(patch.query !== undefined ? { query: patch.query } : {}),
-            ...(patch.scrollTop !== undefined ? { scrollTop: patch.scrollTop } : {}),
-          }
-        : prev,
-    );
-  }, []);
-
   const clearPendingSearchItemSelector = useCallback(() => {
     setPendingSearchItemSelector(null);
   }, []);
@@ -596,6 +585,8 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
       if (overlayRef.current.kind === 'global-search') {
         return; // a double-click: the first click has gone back
       }
+      const { resolvedLocation, location } = router.state;
+      const { pathname } = resolvedLocation ?? location;
       const title = titlePath(pathname);
       const leavesTitle = titlePath(fallbackPath) !== title;
       const routeKey = (leavesTitle && savedSearchKey(anchorsRef.current, title)) || pathname;
@@ -627,22 +618,36 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
       }
       void router.navigate({ to: fallbackPath, viewTransition: true });
     },
-    [openGlobalSearch, pathname, router],
+    [openGlobalSearch, router],
   );
 
   const registerCommandProvider = useCallback(
     (id: string, getItems: () => CommandAction[]): (() => void) => {
+      const changed = () => {
+        providerVersionRef.current += 1;
+        for (const listener of [...providerListenersRef.current]) listener();
+      };
       providersRef.current.set(id, getItems);
-      setCommandProviderVersion((n) => n + 1);
+      changed();
       return () => {
         if (providersRef.current.get(id) === getItems) {
           providersRef.current.delete(id);
-          setCommandProviderVersion((n) => n + 1);
+          changed();
         }
       };
     },
     [],
   );
+
+  const subscribeCommandProviders = useCallback((listener: () => void) => {
+    const listeners = providerListenersRef.current;
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, []);
+
+  const getCommandProviderVersion = useCallback(() => providerVersionRef.current, []);
 
   const getCommandItems = useCallback((): CommandAction[] => {
     const items: CommandAction[] = [];
@@ -656,46 +661,29 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
     return items;
   }, []);
 
-  const value = useMemo<NavigationContextValue>(
+  const navigationState = useMemo<NavigationState>(
     () => ({
       overlay,
       lastLibraryTab,
-      activeTitleLabel,
-      setActiveTitleLabel,
       nextSyncLabel,
-      setNextSyncLabel,
       staleUpdateMessage,
       updateBannerCollapsed,
-      dismissUpdateForLater,
-      reviewUpdate,
-      reloadApp,
-      openBell,
-      closeBell,
-      setBellTab,
-      setBellSubview,
-      openGlobalSearch,
-      closeGlobalSearch,
-      updateGlobalSearch,
       pendingSearchItemSelector,
-      clearPendingSearchItemSelector,
-      openCommandPalette,
-      closeCommandPalette,
-      saveReturnAnchor,
-      peekReturnAnchor,
-      consumeReturnAnchor,
-      goBackTo,
-      registerCommandProvider,
-      getCommandItems,
-      commandProviderVersion,
     }),
     [
       overlay,
       lastLibraryTab,
-      activeTitleLabel,
-      setActiveTitleLabel,
       nextSyncLabel,
       staleUpdateMessage,
       updateBannerCollapsed,
+      pendingSearchItemSelector,
+    ],
+  );
+
+  const actions = useMemo<NavigationContextValue>(
+    () => ({
+      setActiveTitleLabel,
+      setNextSyncLabel,
       dismissUpdateForLater,
       reviewUpdate,
       reloadApp,
@@ -705,8 +693,6 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
       setBellSubview,
       openGlobalSearch,
       closeGlobalSearch,
-      updateGlobalSearch,
-      pendingSearchItemSelector,
       clearPendingSearchItemSelector,
       openCommandPalette,
       closeCommandPalette,
@@ -716,11 +702,39 @@ export function NavigationProvider({ scrollRef, children }: NavigationProviderPr
       goBackTo,
       registerCommandProvider,
       getCommandItems,
-      commandProviderVersion,
+      subscribeCommandProviders,
+      getCommandProviderVersion,
+    }),
+    [
+      setActiveTitleLabel,
+      dismissUpdateForLater,
+      reviewUpdate,
+      reloadApp,
+      openBell,
+      closeBell,
+      setBellTab,
+      setBellSubview,
+      openGlobalSearch,
+      closeGlobalSearch,
+      clearPendingSearchItemSelector,
+      openCommandPalette,
+      closeCommandPalette,
+      saveReturnAnchor,
+      peekReturnAnchor,
+      consumeReturnAnchor,
+      goBackTo,
+      registerCommandProvider,
+      getCommandItems,
+      subscribeCommandProviders,
+      getCommandProviderVersion,
     ],
   );
 
-  return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
+  return (
+    <NavigationContext.Provider value={actions}>
+      <NavigationStateContext.Provider value={navigationState}>{children}</NavigationStateContext.Provider>
+    </NavigationContext.Provider>
+  );
 }
 
 export function useNavigation(): NavigationContextValue {
@@ -729,4 +743,18 @@ export function useNavigation(): NavigationContextValue {
     throw new Error('useNavigation must be used within NavigationProvider');
   }
   return ctx;
+}
+
+export function useNavigationState(): NavigationState {
+  const ctx = useContext(NavigationStateContext);
+  if (!ctx) {
+    throw new Error('useNavigationState must be used within NavigationProvider');
+  }
+  return ctx;
+}
+
+/** Changes each time a screen offers or withdraws commands. */
+export function useCommandProviderVersion(): number {
+  const { subscribeCommandProviders, getCommandProviderVersion } = useNavigation();
+  return useSyncExternalStore(subscribeCommandProviders, getCommandProviderVersion);
 }

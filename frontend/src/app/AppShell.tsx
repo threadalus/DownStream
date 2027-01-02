@@ -2,6 +2,7 @@ import { Outlet, useMatches, useRouter, useRouterState } from '@tanstack/react-r
 import {
   useCallback,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,13 +17,13 @@ import {
   useAppRuntime,
   useAppState,
   useCounts,
-  useLiveRuns,
+  useLiveRunsValue,
   useSync,
 } from './AppRuntimeContext';
 import { CommandPalette } from './CommandPalette';
 import { FloatingProgress } from './FloatingProgress';
 import { GlobalSearchModal } from './GlobalSearchModal';
-import { NavigationProvider, useNavigation } from './NavigationContext';
+import { NavigationProvider, useNavigation, useNavigationState } from './NavigationContext';
 import { NotificationBell } from './NotificationBell';
 import { resolveRouteMeta } from './routeMeta';
 
@@ -176,24 +177,20 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   const mainKey = match?.id ?? pathname;
   const screenPath = match?.pathname ?? pathname;
   const inSettings = isSettingsPath(screenPath);
-  const routeMeta = useMemo(() => resolveRouteMeta(pathname), [pathname]);
+  const routeMeta = useMemo(() => resolveRouteMeta(screenPath), [screenPath]);
   const [mainRev, setMainRev] = useState(0);
   const transitionSkippedRef = useRef(false);
 
   const runtime = useAppRuntime();
   const { state, hasRadarr } = useAppState();
   const { counts, askCounts } = useCounts();
-  const { runs } = useLiveRuns();
+  const approvals = counts?.approvals;
+  const waits = useLiveRunsValue(({ runs }) => runs?.filter(
+    (card) => Boolean(card.prompt) || Boolean(approvals?.some((approval) => approval.run === card.id)),
+  ).length ?? 0);
   const { checkSync, clearError: clearSyncError } = useSync();
-  const {
-    overlay,
-    lastLibraryTab,
-    staleUpdateMessage,
-    openBell,
-    openGlobalSearch,
-    peekReturnAnchor,
-    consumeReturnAnchor,
-  } = useNavigation();
+  const { overlay, lastLibraryTab, staleUpdateMessage } = useNavigationState();
+  const { openBell, openGlobalSearch, peekReturnAnchor, consumeReturnAnchor } = useNavigation();
 
   const mainRef = useRef<HTMLElement | null>(null);
   const didMountRef = useRef(false);
@@ -243,18 +240,20 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
     [lastLibraryTab, hasRadarr],
   );
 
-  // Keep [data-screen] on #app and default document.title synchronized before child screen effects run.
-  useLayoutEffect(() => {
+  // The screen's styles switch in the commit that swaps the screen, before anything measures it. Any later and the
+  // browser works out every style and the whole layout twice.
+  useInsertionEffect(() => {
     const appEl = document.getElementById('app');
-    if (appEl) {
-      appEl.dataset['screen'] = routeMeta.screen;
-    }
-    document.title = `${routeMeta.label} – DownStream`;
+    if (!appEl) return;
+    appEl.dataset['screen'] = routeMeta.screen;
     return () => {
-      if (appEl) {
-        delete appEl.dataset['screen'];
-      }
+      delete appEl.dataset['screen'];
     };
+  }, [routeMeta]);
+
+  // Set before child screen effects run, which can name the page themselves.
+  useLayoutEffect(() => {
+    document.title = `${routeMeta.label} – DownStream`;
   }, [routeMeta]);
 
   useEffect(() => {
@@ -278,7 +277,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   // Also run motion17 B opacity-only fade (125ms, 0.45 -> 1) and cancel overlapping animations on rapid nav.
   useLayoutEffect(() => {
     if (inSettings) return;
-    const hasAnchor = Boolean(peekReturnAnchor(pathname));
+    const hasAnchor = Boolean(peekReturnAnchor(screenPath));
     if (!hasAnchor && scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
@@ -303,7 +302,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
         fill: 'none',
       },
     );
-  }, [mainKey, pathname, peekReturnAnchor, scrollRef, inSettings]);
+  }, [mainKey, screenPath, peekReturnAnchor, scrollRef, inSettings]);
 
   // Badge and sync refresh, once a move: mainKey changes first and the pathname after it.
   useEffect(() => {
@@ -422,13 +421,6 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   ]);
 
   const { navNeedCounts, bellUnreadCount, bellPendingCount } = useMemo(() => {
-    const waits =
-      runs?.filter(
-        (card) =>
-          Boolean(card.prompt) ||
-          Boolean(counts?.approvals.some((approval) => approval.run === card.id)),
-      ).length ?? 0;
-
     const usedServices = collectUsedServices(state);
     const servicesNeeding = Object.entries(state?.authentication ?? {}).filter(
       ([tag, authInfo]) => Boolean(authInfo['needs_user_action']) && usedServices.has(tag),
@@ -451,7 +443,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
       bellUnreadCount: unread,
       bellPendingCount: pending,
     };
-  }, [runs, counts, state]);
+  }, [waits, counts, state]);
 
   const bellBadgeCount = Math.max(bellUnreadCount, bellPendingCount);
   const bellHasUpdateDot = bellBadgeCount === 0 && Boolean(staleUpdateMessage);

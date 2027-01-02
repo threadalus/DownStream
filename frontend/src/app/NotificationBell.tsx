@@ -28,7 +28,7 @@ import {
   type IconName,
 } from '../ui/index';
 import { useAppRuntime, useAppState, useCounts, useSync } from './AppRuntimeContext';
-import { useNavigation } from './NavigationContext';
+import { useNavigation, useNavigationState } from './NavigationContext';
 
 interface InboxAction {
   kind?: string;
@@ -130,18 +130,8 @@ export function NotificationBell() {
   const { svc } = useAppState();
   const { askCounts } = useCounts();
   const { state: syncState, triggerSync } = useSync();
-  const {
-    overlay,
-    closeBell,
-    setBellTab,
-    setBellSubview,
-    nextSyncLabel,
-    staleUpdateMessage,
-    updateBannerCollapsed,
-    dismissUpdateForLater,
-    reviewUpdate,
-    reloadApp,
-  } = useNavigation();
+  const { overlay, nextSyncLabel, staleUpdateMessage, updateBannerCollapsed } = useNavigationState();
+  const { closeBell, setBellTab, setBellSubview, dismissUpdateForLater, reviewUpdate, reloadApp } = useNavigation();
 
   const isOpen = overlay.kind === 'bell';
   const activeTab = isOpen ? overlay.tab : 'requests';

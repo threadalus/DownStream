@@ -1,4 +1,5 @@
 import errno
+import heapq
 import itertools
 import math
 import multiprocessing
@@ -7,7 +8,6 @@ import pickle
 import random
 import re
 import socket
-import statistics
 import struct
 import sys
 import threading
@@ -15,7 +15,7 @@ import time
 import traceback
 from collections import OrderedDict, deque
 from collections.abc import Callable, Collection, Generator, Iterator, MutableMapping
-from concurrent.futures import FIRST_COMPLETED, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from concurrent.futures.thread import ThreadPoolExecutor
 from copy import copy
 from datetime import UTC, datetime
@@ -161,6 +161,8 @@ class TokenBucket:
             self.changed.notify_all()
 
     def consume(self, n: int) -> None:
+        if self.rate is None:
+            return
         # tokens may go negative; waiting for n > capacity would deadlock
         with self.changed:
             if self.rate is None:
@@ -175,6 +177,57 @@ class TokenBucket:
                     return
                 self.changed.wait(min(owed / self.rate, CANCEL_POLL))
                 self.refill(time.monotonic())
+
+
+class _RunningMedian:
+    """Exact streaming median in O(log n) per insert and O(1) per read, without copying or re-sorting."""
+
+    __slots__ = ("_low", "_high")
+
+    def __init__(self) -> None:
+        self._low: list[float] = []  # max-heap (negated)
+        self._high: list[float] = []  # min-heap
+
+    def add(self, value: float) -> None:
+        if not self._low or value <= -self._low[0]:
+            heapq.heappush(self._low, -value)
+        else:
+            heapq.heappush(self._high, value)
+        if len(self._low) > len(self._high) + 1:
+            heapq.heappush(self._high, -heapq.heappop(self._low))
+        elif len(self._high) > len(self._low):
+            heapq.heappush(self._low, -heapq.heappop(self._high))
+
+    def __bool__(self) -> bool:
+        return bool(self._low)
+
+    def median(self) -> float:
+        if len(self._low) > len(self._high):
+            return -self._low[0]
+        return (-self._low[0] + self._high[0]) / 2.0
+
+
+_GZIP_MAGIC = b"\x1f\x8b\x08"
+_NON_GZIP_LOCK = threading.Lock()
+_NON_GZIP_PATHS: set[Path] = set()
+_NON_GZIP_CAP = 4096
+
+
+def mark_non_gzip(path: Path) -> None:
+    """Record that `path` was just downloaded from byte 0 and does not start with the gzip magic."""
+    with _NON_GZIP_LOCK:
+        if len(_NON_GZIP_PATHS) >= _NON_GZIP_CAP:
+            _NON_GZIP_PATHS.clear()
+        _NON_GZIP_PATHS.add(path)
+
+
+def consume_non_gzip(path: Path) -> bool:
+    """Return True and clear the marker when `path` was freshly downloaded without gzip magic."""
+    with _NON_GZIP_LOCK:
+        if path in _NON_GZIP_PATHS:
+            _NON_GZIP_PATHS.discard(path)
+            return True
+        return False
 
 
 speed_limiter: TokenBucket | None = None
@@ -1293,7 +1346,9 @@ def download(
 
             if part_mode:
                 file_mode = "r+b"
-                file_buffering = 0
+                # each part worker owns a strictly disjoint byte range, so buffering coalesces
+                # small hyper/rnet chunks into 1 MiB sequential writes without cross-part overlap
+                file_buffering = 1_048_576
             else:
                 file_mode = "ab" if resumed else "wb"
                 file_buffering = 1_048_576
@@ -1302,11 +1357,15 @@ def download(
             # would make an interrupted write look fully downloaded and poison the resume
             # (unsatisfiable Range on retry, silent zero-padded corruption). part_mode still
             # pre-truncates in dispatch_parts because its workers seek to fixed offsets.
+            head = bytearray() if (segmented and not part_mode and resume_offset == 0) else None
             with open(save_path if part_mode else tmp_file, file_mode, buffering=file_buffering) as f:
                 if part_mode and part_offset is not None:  # spelled so mypy narrows
                     f.seek(part_offset + written)
 
                 _write = f.write
+                cancel_is_set = DOWNLOAD_CANCELLED.is_set
+                abort_is_set = abort.is_set if abort is not None else None
+                check_claimed = claimed
 
                 chunks = stream.chunks(chunk_size, racing if claimed is not None else None)
 
@@ -1328,14 +1387,16 @@ def download(
                     parent_tracked = True
                 try:
                     for chunk in chunks:
-                        if DOWNLOAD_CANCELLED.is_set() or (abort is not None and abort.is_set()):
+                        if cancel_is_set() or (abort_is_set is not None and abort_is_set()):
                             break
-                        if claimed is not None and claimed():
+                        if check_claimed is not None and check_claimed():
                             return
-                        if limiter is not None:
-                            limiter.consume(len(chunk))
-                        _write(chunk)
                         download_size = len(chunk)
+                        if limiter is not None and limiter.rate is not None:
+                            limiter.consume(download_size)
+                        if head is not None and len(head) < 3:
+                            head.extend(chunk[: 3 - len(head)])
+                        _write(chunk)
                         written += download_size
 
                         if emit_progress:
@@ -1371,6 +1432,9 @@ def download(
                         stream.close()
                     except Exception:
                         pass
+
+            if claimed is not None and claimed():
+                return
 
             aborted = abort is not None and abort.is_set()
             if (DOWNLOAD_CANCELLED.is_set() or aborted) and (not content_length or written < content_length):
@@ -1408,6 +1472,8 @@ def download(
                     continue
                 if not in_place:
                     os.replace(tmp_file, save_path)
+                if head is not None and bytes(head) != _GZIP_MAGIC:
+                    mark_non_gzip(save_path)
                 yield dict(file_downloaded=save_path, written=resume_offset + written)
                 if segmented:
                     yield dict(advance=1)
@@ -1600,6 +1666,8 @@ def mp_worker(queue: Any, kwargs: dict[str, Any]) -> None:
         rebuilt_session = rebuild_session(spec, int(kwargs.get("max_workers") or 1))
         kwargs["session"] = rebuilt_session
         for event in requests(**kwargs):
+            if "file_downloaded" in event and consume_non_gzip(event["file_downloaded"]):
+                event = dict(event, __mp_non_gzip__=True)
             queue.put(event)
     except Exception as exc:
         queue.put(
@@ -1795,6 +1863,8 @@ def download_multiprocess(
                 written = event.get("written")
                 if written:
                     total_bytes += written
+                if event.pop("__mp_non_gzip__", False) and "file_downloaded" in event:
+                    mark_non_gzip(event["file_downloaded"])
                 if "file_downloaded" in event:
                     yield dict(advance=1)
                 yield event
@@ -2164,35 +2234,43 @@ def requests(
         last_speed_report = start_time
         speed_window = SpeedWindow(start_time)
         last_hedge_check = 0.0
-        hedge_median = 0.0  # cached; recomputed only when seg_durations grows
-        hedge_median_len = 0
 
         pool = ThreadPoolExecutor(max_workers=max_workers)
         event_queue: Queue[dict[str, Any]] = Queue()
 
         # hedging: first finisher claims the segment in seg_done under the lock,
-        # the loser discards its own output and emits nothing
+        # the loser discards its own output and emits nothing. seg_start holds only
+        # in-flight segments (pruned on completion) so the hedge scan is O(active_workers).
         seg_lock = threading.Lock()
         seg_start: dict[int, float] = {}
         seg_done: set[int] = set()
-        seg_durations: list[float] = []
+        seg_durations = _RunningMedian()
         hedged: set[int] = set()
+        in_flight_hedged: set[int] = set()
         # batch-local cancel, set at teardown: a worker leaked past a no-wait shutdown must
         # never retry once DOWNLOAD_CANCELLED is cleared for the next track (it would reopen
         # its .!dev mid-cleanup -> WinError 32)
         batch_abort = threading.Event()
 
-        # streams currently being read, so teardown can unblock a superseded loser parked in a
-        # slow read instead of the wait-gated shutdown draining it (see Body.unblock)
-        active_streams: set[Body] = set()
+        # streams currently being read per segment index, so claiming a segment immediately
+        # unblocks any superseded racer parked in a slow read (and teardown unblocks all).
+        active_streams: dict[int, set[Body]] = {}
         active_lock = threading.Lock()
 
-        def register_stream(stream: Body, active: bool) -> None:
+        def register_stream(index: int, stream: Body, active: bool) -> None:
             with active_lock:
                 if active:
-                    active_streams.add(stream)
-                else:
-                    active_streams.discard(stream)
+                    active_streams.setdefault(index, set()).add(stream)
+                elif (streams := active_streams.get(index)) is not None:
+                    streams.discard(stream)
+                    if not streams:
+                        active_streams.pop(index, None)
+
+        def unblock_segment(index: int) -> None:
+            with active_lock:
+                losers = list(active_streams.get(index, ()))
+            for stream in losers:
+                stream.unblock()
 
         # start at the cap and adapt downward under CDN pressure: ramping up from a low target
         # can at best converge to the throughput the cap already gives, so there is nothing to
@@ -2209,6 +2287,9 @@ def requests(
                     if index in seg_done:
                         return
                     seg_done.add(index)
+                    seg_start.pop(index, None)
+                    in_flight_hedged.discard(index)
+                unblock_segment(index)
                 event_queue.put(dict(file_downloaded=save_path, written=save_path.stat().st_size))
                 event_queue.put(dict(advance=1))
                 return
@@ -2219,43 +2300,72 @@ def requests(
                 # under seg_lock: the hedge scan iterates seg_start.items() on the main
                 # thread, and a first-time key insert during that iteration raises
                 with seg_lock:
+                    if index in seg_done:
+                        return
                     seg_start[index] = time.monotonic()
-            for event in download(
-                session=session,
-                segmented=segmented_batch,
-                save_path=target,
-                claimed=lambda: index in seg_done,
-                # read1 only while racing: a hedge racer always races; a primary races once
-                # it has been hedged. `hedged` is read here without seg_lock; CPython set
-                # membership is atomic and a one-iteration stale read is harmless.
-                racing=(lambda: True) if hedge else (lambda: index in hedged),
-                abort=batch_abort,
-                on_retry=on_retry_cb,
-                register=register_stream,
-                in_place=True,
-                **item,
-            ):
-                if "file_downloaded" in event:
-                    with seg_lock:
-                        if index in seg_done:
-                            target.unlink(missing_ok=True)
-                            return
-                        seg_done.add(index)
-                        if not hedge:
-                            seg_durations.append(time.monotonic() - seg_start[index])
-                    os.replace(target, save_path)
-                    event = dict(event, file_downloaded=save_path)
-                event_queue.put(event)
+            won = False
+            try:
+                for event in download(
+                    session=session,
+                    segmented=segmented_batch,
+                    save_path=target,
+                    claimed=lambda: index in seg_done,
+                    # read1 only while racing: a hedge racer always races; a primary races once
+                    # it has been hedged. `hedged` is read here without seg_lock; CPython set
+                    # membership is atomic and a one-iteration stale read is harmless.
+                    racing=(lambda: True) if hedge else (lambda: index in hedged),
+                    abort=batch_abort,
+                    on_retry=on_retry_cb,
+                    register=partial(register_stream, index),
+                    in_place=True,
+                    **item,
+                ):
+                    if "file_downloaded" in event:
+                        with seg_lock:
+                            if index in seg_done:
+                                target.unlink(missing_ok=True)
+                                return
+                            seg_done.add(index)
+                            won = True
+                            started = seg_start.pop(index, None)
+                            in_flight_hedged.discard(index)
+                            if not hedge and started is not None:
+                                seg_durations.add(time.monotonic() - started)
+                        unblock_segment(index)
+                        os.replace(target, save_path)
+                        if consume_non_gzip(target):
+                            mark_non_gzip(save_path)
+                        event = dict(event, file_downloaded=save_path)
+                    event_queue.put(event)
+            finally:
+                if not won and index in seg_done:
+                    target.unlink(missing_ok=True)
 
         # not-yet-submitted segments; adaptive mode meters submission against the controller
-        # target, while fixed mode (adaptive=False) submits every segment upfront
+        # target, while fixed mode (adaptive=False) submits up to queue_depth upfront.
+        # Submitted tasks draw from work_queue so mid-download hedges jump ahead of queued
+        # normal segments instead of waiting behind submission_window() pre-queued tasks.
         remaining: deque[tuple[int, dict[str, Any]]] = deque(enumerate(urls))
-        pending: set = set()
+        work_queue: deque[tuple[int, dict[str, Any], bool]] = deque()
+        work_lock = threading.Lock()
+        pending: set[Future[Any]] = set()
+
+        def run_queued() -> None:
+            with work_lock:
+                if not work_queue:
+                    return
+                index, url_item, is_hedge = work_queue.popleft()
+            download_worker(index, url_item, is_hedge)
 
         # tail boost bookkeeping (adaptive only): indices whose parts are in flight vs
-        # indices probed and left for the normal single-worker path, each decided once
+        # indices probed and left for the normal single-worker path, each decided once.
+        # Range probes run off the main drain loop so high-RTT probes never stall dispatch.
         tail_boosted: set[int] = set()
         tail_skipped: set[int] = set()
+        tail_probing: set[int] = set()
+        tail_probed: dict[int, tuple[int, bool, str | None]] = {}
+        probe_futures: dict[Future[tuple[int, bool, str | None]], tuple[int, dict[str, Any]]] = {}
+        probe_pool: ThreadPoolExecutor | None = None
         part_aborts: list[threading.Event] = []
 
         def submit(count: int, only: set[int] | None = None) -> None:
@@ -2270,7 +2380,9 @@ def requests(
                     break
                 if only is not None and item[0] not in only:
                     continue
-                pending.add(pool.submit(download_worker, item[0], item[1]))
+                with work_lock:
+                    work_queue.append((item[0], item[1], False))
+                pending.add(pool.submit(run_queued))
                 picked.append(item)
                 count -= 1
             for item in picked:
@@ -2331,36 +2443,90 @@ def requests(
                     part_target.unlink(missing_ok=True)
                     return
                 seg_done.add(index)
-                seg_durations.append(time.monotonic() - seg_start[index])
+                started = seg_start.pop(index, None)
+                in_flight_hedged.discard(index)
+                if started is not None:
+                    seg_durations.add(time.monotonic() - started)
             os.replace(part_target, save_path)
             event_queue.put(dict(file_downloaded=save_path, written=size))
             event_queue.put(dict(advance=1))
+
+        def start_tail_split(index: int, url_item: dict[str, Any], size: int, etag: str | None, spare: int) -> bool:
+            parts = plan_tail_parts(size, spare)
+            if not parts:
+                return False
+            try:
+                remaining.remove((index, url_item))
+            except ValueError:
+                return False
+            item = dict(url_item)
+            save_path = item.pop("save_path")
+            req_kwargs = {k: v for k, v in item.items() if k != "url"}
+            # distinct .tp.!dev target so an interrupted boost never collides with the
+            # normal worker's .p.!dev; the .!dev suffix keeps the stray visible to cleanup
+            part_target = save_path.with_name(f"{save_path.name}.tp.!dev")
+            with open(part_target, "wb") as f:
+                f.truncate(size)
+            with seg_lock:
+                seg_start[index] = time.monotonic()
+            tail_boosted.add(index)
+            abort = threading.Event()
+            part_aborts.append(abort)
+            parts_left = [len(parts)]
+            part_lock = threading.Lock()
+            shared_etag = SharedETag(etag)
+            for start, end in parts:
+                pending.add(
+                    pool.submit(
+                        tail_part_worker,
+                        index,
+                        item["url"],
+                        part_target,
+                        save_path,
+                        start,
+                        end,
+                        size,
+                        abort,
+                        parts_left,
+                        part_lock,
+                        req_kwargs,
+                        shared_etag,
+                    )
+                )
+            return True
 
         def maybe_tail_boost(target: int) -> None:
             # Tail boost: near the end, split the few not-yet-started segments across idle
             # workers with intra-segment range parts so aggregate throughput doesn't collapse
             # to (few segments)x(per-connection speed). Only not-yet-started segments in
             # `remaining` are boosted (never mid-flight ones) to avoid entangling the main
-            # loop; gated behind adaptive, though it could be decoupled from the controller.
-            # Engage on idle capacity so the boost fires despite `remaining` draining in strides
-            # of the worker target; probe at most TAIL_BOOST_MAX_PER_CYCLE per cycle so a run of
-            # blocking range probes can't stall the drain loop.
-            if DOWNLOAD_CANCELLED.is_set() or not tail_boost_engages(len(remaining), len(pending), target):
+            # loop; probes run asynchronously on `probe_pool` so blocking HTTP probes never
+            # stall event drain or queue dispatch.
+            nonlocal probe_pool
+            if DOWNLOAD_CANCELLED.is_set():
+                return
+            if tail_probed:
+                for index, url_item in list(remaining):
+                    if index not in tail_probed:
+                        continue
+                    spare = target - len(pending)
+                    if spare < 2:
+                        break
+                    size, supports_ranges, etag = tail_probed.pop(index)
+                    if not supports_ranges or not start_tail_split(index, url_item, size, etag, spare):
+                        tail_skipped.add(index)
+            if not tail_boost_engages(len(remaining), len(pending), target):
                 return
             # completed segments predict the tail's sizes: below the min every probe would
-            # decline anyway, and at real-CDN RTT those sequential probes cost seconds on the
-            # main loop, so skip probing and release the tail through the normal path
+            # decline anyway, so skip probing and release the tail through the normal path
             if seg_done and (total_bytes / len(seg_done)) < TAIL_BOOST_MIN_SEGMENT_SIZE:
-                tail_skipped.update(index for index, _ in remaining)
+                tail_skipped.update(index for index, _ in remaining if index not in tail_probing)
                 return
-            boosted = 0
+            probe_slots = TAIL_BOOST_MAX_PER_CYCLE - len(probe_futures)
             for index, url_item in list(remaining):
-                if boosted >= TAIL_BOOST_MAX_PER_CYCLE:
+                if probe_slots <= 0:
                     break
-                spare = target - len(pending)
-                if spare < 2:
-                    break
-                if index in tail_boosted or index in tail_skipped:
+                if index in tail_boosted or index in tail_skipped or index in tail_probing or index in tail_probed:
                     continue
                 item = dict(url_item)
                 save_path = item.pop("save_path")
@@ -2371,48 +2537,14 @@ def requests(
                     tail_skipped.add(index)
                     continue
                 req_kwargs = {k: v for k, v in item.items() if k != "url"}
-                size, supports_ranges, etag = probe_ranged(item["url"], session, **req_kwargs)
-                parts = plan_tail_parts(size, spare) if supports_ranges else []
-                if not parts:
-                    tail_skipped.add(index)  # no ranges / too small / no capacity -> normal path
-                    continue
-                try:
-                    remaining.remove((index, url_item))
-                except ValueError:
-                    tail_skipped.add(index)
-                    continue
-                # distinct .tp.!dev target so an interrupted boost never collides with the
-                # normal worker's .p.!dev; the .!dev suffix keeps the stray visible to cleanup
-                part_target = save_path.with_name(f"{save_path.name}.tp.!dev")
-                with open(part_target, "wb") as f:
-                    f.truncate(size)
-                with seg_lock:
-                    seg_start[index] = time.monotonic()
-                tail_boosted.add(index)
-                abort = threading.Event()
-                part_aborts.append(abort)
-                parts_left = [len(parts)]
-                part_lock = threading.Lock()
-                shared_etag = SharedETag(etag)
-                for start, end in parts:
-                    pending.add(
-                        pool.submit(
-                            tail_part_worker,
-                            index,
-                            item["url"],
-                            part_target,
-                            save_path,
-                            start,
-                            end,
-                            size,
-                            abort,
-                            parts_left,
-                            part_lock,
-                            req_kwargs,
-                            shared_etag,
-                        )
+                if probe_pool is None:
+                    probe_pool = ThreadPoolExecutor(
+                        max_workers=TAIL_BOOST_MAX_PER_CYCLE, thread_name_prefix="tail-probe"
                     )
-                boosted += 1
+                fut = probe_pool.submit(probe_ranged, item["url"], session, **req_kwargs)
+                probe_futures[fut] = (index, url_item)
+                tail_probing.add(index)
+                probe_slots -= 1
 
         queue_depth = submission_window(max_workers)
 
@@ -2448,7 +2580,7 @@ def requests(
                 yield event
 
         try:
-            while pending or remaining:
+            while pending or remaining or probe_futures:
                 yield from drained()
 
                 if pending_bytes > 0:
@@ -2460,12 +2592,55 @@ def requests(
 
                 if DOWNLOAD_CANCELLED.is_set():
                     remaining.clear()
+                    for pf in list(probe_futures):
+                        pf.cancel()
+                    probe_futures.clear()
+                    tail_probing.clear()
+                    tail_probed.clear()
 
                 now = time.monotonic()
 
                 target = max_workers
                 if controller:
                     target = controller.update(now, len(pending) + len(remaining))
+
+                # hedge stuck in-flight segments (mid-download and tail alike) before topping up
+                # remaining, once elapsed > max(HEDGE_FACTOR * median, HEDGE_MIN_WAIT).
+                hedge_interval = min(0.5, max(0.05, HEDGE_MIN_WAIT / 4))
+                if (
+                    target >= 2
+                    and not speed_capped()
+                    and now - last_hedge_check >= hedge_interval
+                    and not DOWNLOAD_CANCELLED.is_set()
+                ):
+                    with seg_lock:
+                        if seg_durations:
+                            last_hedge_check = now
+                            threshold = max(HEDGE_FACTOR * seg_durations.median(), HEDGE_MIN_WAIT)
+                            spare = max(0, target - len(pending))
+                            mid_budget = max(0, max(1, target // 2) - len(in_flight_hedged))
+                            hedge_budget = max(spare, mid_budget)
+                            if hedge_budget > 0:
+                                stuck = [
+                                    i
+                                    for i, started in seg_start.items()
+                                    if i not in hedged
+                                    and i not in tail_boosted  # boosted segments are already range-split
+                                    and now - started > threshold
+                                ]
+                                to_hedge = stuck[:hedge_budget]
+                                hedged.update(to_hedge)
+                                in_flight_hedged.update(to_hedge)
+                            else:
+                                to_hedge = []
+                        else:
+                            to_hedge = []
+                    for i in to_hedge:
+                        with work_lock:
+                            work_queue.appendleft((i, urls[i], True))
+                        pending.add(pool.submit(run_queued))
+
+                if controller:
                     maybe_tail_boost(target)
                     queue_target = submission_window(target)
                     if len(pending) < queue_target:
@@ -2488,45 +2663,32 @@ def requests(
                             yield dict(downloaded=format_speed(rate))
                         last_speed_report = now
 
-                # hedge stuck segments once spare workers exist within the active target;
-                # throttled to ~0.5s and median recomputed only when seg_durations grows
-                if (
-                    len(pending) < target
-                    and not speed_capped()
-                    and now - last_hedge_check > 0.5
-                    and not DOWNLOAD_CANCELLED.is_set()
-                ):
-                    with seg_lock:
-                        durations_snapshot = list(seg_durations) if len(seg_durations) != hedge_median_len else None
-                        has_durations = bool(seg_durations)
-                    if has_durations:
-                        last_hedge_check = now
-                        if durations_snapshot is not None:
-                            hedge_median = statistics.median(durations_snapshot)
-                            hedge_median_len = len(durations_snapshot)
-                        threshold = max(HEDGE_FACTOR * hedge_median, HEDGE_MIN_WAIT)
-                        with seg_lock:
-                            stuck = [
-                                i
-                                for i, started in seg_start.items()
-                                if i not in seg_done
-                                and i not in hedged
-                                and i not in tail_boosted  # boosted segments are already range-split
-                                and now - started > threshold
-                            ]
-                            to_hedge = stuck[: target - len(pending)]
-                            hedged.update(to_hedge)
-                        for i in to_hedge:
-                            pending.add(pool.submit(download_worker, i, urls[i], True))
-
                 # all segments claimed; superseded losers exit via their claimed() check
                 with seg_lock:
                     all_done = len(seg_done) == len(urls)
                 if all_done:
                     break
 
-                completed, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                wait_targets: set[Future[Any]] = pending | probe_futures.keys() if probe_futures else pending
+                if not wait_targets:
+                    continue
+                completed, _ = wait(wait_targets, timeout=0.1, return_when=FIRST_COMPLETED)
                 for future in completed:
+                    if future in probe_futures:
+                        index, url_item = probe_futures.pop(future)
+                        tail_probing.discard(index)
+                        try:
+                            size, supports_ranges, etag = future.result()
+                        except Exception:
+                            size, supports_ranges, etag = 0, False, None
+                        if DOWNLOAD_CANCELLED.is_set() or not supports_ranges or size < TAIL_BOOST_MIN_SEGMENT_SIZE:
+                            tail_skipped.add(index)
+                        else:
+                            spare = target - len(pending)
+                            if not (spare >= 2 and start_tail_split(index, url_item, size, etag, spare)):
+                                tail_probed[index] = (size, supports_ranges, etag)
+                        continue
+                    pending.discard(future)
                     err = future.exception()
                     if isinstance(err, KeyboardInterrupt):
                         raise KeyboardInterrupt()
@@ -2570,6 +2732,8 @@ def requests(
             # batch_abort outlives the shutdown so a leaked worker exits at its next
             # arrival/timeout instead of retrying after the global flag is cleared
             batch_abort.set()
+            with work_lock:
+                work_queue.clear()
             for part_abort in part_aborts:
                 part_abort.set()
             # batch_abort is set, so a loser whose read we unblock here sees it and exits without
@@ -2577,9 +2741,11 @@ def requests(
             # are released before merge sweeps). rnet streams have no reachable socket -> no-op.
             if not DOWNLOAD_CANCELLED.is_set():
                 with active_lock:
-                    losers = list(active_streams)
+                    losers = [s for streams in active_streams.values() for s in streams]
                 for stream in losers:
                     stream.unblock()
+            if probe_pool is not None:
+                probe_pool.shutdown(wait=not DOWNLOAD_CANCELLED.is_set(), cancel_futures=True)
             pool.shutdown(wait=not DOWNLOAD_CANCELLED.is_set(), cancel_futures=True)
 
         yield from drained()

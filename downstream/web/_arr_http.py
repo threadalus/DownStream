@@ -53,7 +53,7 @@ def arr_failure(
     return f"{service} answered with an error. Check its address and {service}'s log, then try again. ({detail})"
 
 
-def request(method: str, url: str, **kwargs) -> requests.Response:
+def request(method: str, url: str, **kwargs: Any) -> requests.Response:
     if requests.request is not _REQUEST_IMPL:
         return requests.request(method, url, **kwargs)
     if not hasattr(_local, "session"):

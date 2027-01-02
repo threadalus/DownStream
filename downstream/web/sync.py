@@ -1720,6 +1720,22 @@ def latest_runs_for_episodes(
     return db.latest_runs_for_episodes(episode_ids)
 
 
+def latest_run_ids(
+    tvdb_ids: Collection[int], *, coordinator: JobCoordinator | None = None
+) -> dict[tuple[int, str], str]:
+    """The newest run of each episode of these series, by (TVDB ID, "S01E02")."""
+    db, _ = _runs_db(coordinator)
+    return db.latest_run_ids(tvdb_ids)
+
+
+def last_downloads(
+    tvdb_ids: Collection[int], *, coordinator: JobCoordinator | None = None
+) -> dict[tuple[int, str], str]:
+    """When each episode of these series last finished downloading, by (TVDB ID, "S01E02")."""
+    db, _ = _runs_db(coordinator)
+    return db.last_downloads(tvdb_ids)
+
+
 def find_run_backend_by_job_id(
     job_id: str,
     *,
@@ -5246,6 +5262,37 @@ class ReleasePlan:
         return bisect.bisect_left(self.by_evening.get(self.evening(ep), []), number)
 
 
+def release_plans(*, coordinator: JobCoordinator | None = None) -> Callable[[dict, dict], ReleasePlan | None]:
+    """Each series' ReleasePlan, built once for a pass over many episodes."""
+    plans: dict[int, ReleasePlan] = {}
+
+    def plan_of(show: dict, ep: dict) -> ReleasePlan | None:
+        if not _has_release_slot(show, ep):
+            return None
+        tvdb = ep["series"]["tvdbId"]
+        if (plan := plans.get(tvdb)) is None:
+            plan = plans[tvdb] = _release_plan(show, ep, coordinator)
+        return plan
+
+    return plan_of
+
+
+def _release_plan(show: dict, ep: dict, coordinator: JobCoordinator | None) -> ReleasePlan:
+    episodes = []
+    if (show.get("broadcast") or _release_gap(show)) and ep.get("seriesId"):
+        target_kw = {"coordinator": coordinator} if coordinator is not None else {}
+        episodes = series_episodes(ep["seriesId"], **target_kw)
+    return ReleasePlan(show, episodes, coordinator=coordinator)
+
+
+def _has_release_slot(show: dict, ep: dict) -> bool:
+    return bool(ep.get("airDateUtc") and (release_time(show) or release_day(show) < 0))
+
+
+def _release_gap(show: dict) -> int:
+    return int(show.get("release_gap") or (show.get("broadcast") or {}).get("gap") or 0)
+
+
 def release_slot(
     show: dict,
     ep: dict,
@@ -5257,17 +5304,13 @@ def release_slot(
     local time (a 00:01 release of a Monday 21:00 episode is Monday 00:01), the day after with
     `release_day` 1, or N days before with -N (a platform ahead of the channel Sonarr follows).
     Days before without a release time count from midnight: the regular syncs take it from then."""
-    day = release_day(show)
-    if not ep.get("airDateUtc") or not (release_time(show) or day < 0):
+    if not _has_release_slot(show, ep):
         return None
+    day = release_day(show)
     hour, minute = map(int, (release_time(show) or "00:00").split(":"))
-    gap = int(show.get("release_gap") or (show.get("broadcast") or {}).get("gap") or 0)
+    gap = _release_gap(show)
     if plan is None:
-        episodes = []
-        if (show.get("broadcast") or gap) and ep.get("seriesId"):
-            target_kw = {"coordinator": coordinator} if coordinator is not None else {}
-            episodes = series_episodes(ep["seriesId"], **target_kw)
-        plan = ReleasePlan(show, episodes, coordinator=coordinator)
+        plan = _release_plan(show, ep, coordinator)
     aired = plan.evening(ep) + timedelta(days=day)
     slot = datetime.combine(aired, datetime.min.time(), plan.zone).replace(hour=hour, minute=minute)
     if gap:  # minutes that pass, also across a clock change: counted in UTC
@@ -5298,9 +5341,14 @@ def early_episodes(
             include_subresources="series",
         )
         early = []
+        plan_of = release_plans()
         for ep in episodes:
             show = (config.get("series") or {}).get(ep["series"]["tvdbId"]) or {}
-            slot = show.get("managed", show.get("service")) and release_day(show) < 0 and release_slot(show, ep)
+            slot = (
+                show.get("managed", show.get("service"))
+                and release_day(show) < 0
+                and release_slot(show, ep, plan=plan_of(show, ep))
+            )
             if (
                 slot
                 and slot <= now < parse_time(ep["airDateUtc"])
@@ -6009,12 +6057,25 @@ def setup_of(request: dict, *, backend: str = "") -> dict:
     return {"via": via, "proxy": proxy, "command": options.command_line(request)}
 
 
+def episode_folder_name(ep: dict) -> str:
+    return f"downloader-{ep['series']['tvdbId']}-S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}"
+
+
 def episode_folder(ep: dict) -> Path:
     """An episode folder remains in downloads until Sonarr imports it."""
-    return (
-        current_coordinator().downloads_dir()
-        / f"downloader-{ep['series']['tvdbId']}-S{ep['seasonNumber']:02}E{ep['episodeNumber']:02}"
-    )
+    return current_coordinator().downloads_dir() / episode_folder_name(ep)
+
+
+def waiting_import() -> Callable[[dict], bool]:
+    """Whether an episode's folder is still in downloads, for many episodes from one listing of it."""
+    try:
+        with os.scandir(current_coordinator().downloads_dir()) as entries:
+            names = {e.name for e in entries if e.name.startswith("downloader-") and (e.is_dir() or e.is_file())}
+    except FileNotFoundError:
+        names = set()
+    except OSError:  # a mount can allow access by name without allowing its listing
+        return lambda ep: episode_folder(ep).exists()
+    return lambda ep: episode_folder_name(ep) in names
 
 
 def season_page(show: dict, season: int) -> dict:

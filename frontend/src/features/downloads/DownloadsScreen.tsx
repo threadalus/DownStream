@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { replaceEqualDeep, useQuery } from '@tanstack/react-query';
 import { Button, Card, ProgressTrack, SegmentedControl } from '../../ui/journeys/Board';
 import {
   Fragment,
@@ -12,13 +12,14 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { isSeriesSummary, type SeriesSummary, type ApprovalItem } from '../../api/index';
+import { isSeriesSummary, type ApprovalItem, type LiveRunCard, type SeriesSummary } from '../../api/index';
 import {
   useAppRuntime,
   useAppState,
   useCounts,
-  useLiveRuns,
+  useLiveRunsValue,
   useSync,
+  type LiveRunsState,
 } from '../../app/index';
 import { uiConfigQueryOptions } from '../../query/index';
 import {
@@ -152,11 +153,95 @@ function BusyButton({
   );
 }
 
+/** The running downloads without what changes as they progress, so the screen draws again only when one starts, ends or asks. */
+function createProgressFilter(): (state: LiveRunsState) => LiveRunCard[] | null {
+  let from: LiveRunCard[] | null = null;
+  let held: LiveRunCard[] | null = null;
+  return ({ runs }) => {
+    if (runs !== from) {
+      from = runs;
+      held = replaceEqualDeep(
+        held,
+        runs && runs.map((card) => ({ ...card, live: undefined, mux: undefined, tracks: undefined })),
+      );
+    }
+    return held;
+  };
+}
+
+/** One download's progress, drawn from the live stream by itself. */
+function JobProgress({ id, finishing, label, children }: {
+  id: string;
+  finishing: string | undefined;
+  label: string;
+  children: React.ReactNode;
+}) {
+  const card = useLiveRunsValue(({ runs }) => runs?.find((run) => run.id === id));
+  const c = card as Partial<DownloadRun> | undefined;
+  const L = c?.live ?? {};
+  const mux = c?.mux;
+  const muxing = (L.phase ?? '').startsWith('mux');
+  const raw = muxing ? (mux ? (100 * mux.done) / mux.total : null) : L.progress;
+  const num = raw == null || raw === '' ? Number.NaN : Number(raw);
+  const p = Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : null;
+  const moving = !finishing && p !== null;
+  const stat: string[] = finishing
+    ? [finishing]
+    : muxing
+      ? [mux ? `Muxing · ${gb(Math.min(mux.done, mux.total), 2)} of ${gb(mux.total, 2)} GB` : 'Muxing']
+      : moving
+        ? [
+            [
+              `${String(Math.floor(p))}%`,
+              L.total_tracks
+                ? `${String(L.completed_tracks ?? 0)} of ${String(L.total_tracks)} tracks`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            ...(L.speed ? [L.speed] : []),
+          ]
+        : [];
+  const tracks = c?.tracks ?? [];
+  return (
+    <>
+      <div className="job-progress">
+        {moving ? (
+          <ProgressTrack percentage={Math.floor(p)} label={label} />
+        ) : (
+          <div className="bar busy" role="progressbar" aria-label={label}>
+            <i />
+          </div>
+        )}
+        {children}
+      </div>
+      <div className="stat">
+        {stat.map((x, idx) => (
+          <span key={idx}>{x}</span>
+        ))}
+      </div>
+      {tracks.length > 0 ? (
+        <div className="tracks">
+          {tracks.map((t, idx) => (
+            <span className="trk" key={`${t.label}-${String(idx)}`}>
+              {codecName(t.label)}
+              {t.progress != null && t.progress < 100
+                ? ` · ${String(Math.floor(t.progress))}%`
+                : ''}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   const runtime = useAppRuntime();
   const confirm = useConfirm();
   const { state: appState, svc } = useAppState();
-  const { runs: liveCards } = useLiveRuns();
+  const [withoutProgress] = useState(createProgressFilter);
+  const liveCards = useLiveRunsValue(withoutProgress);
   const { syncing, checkSync } = useSync();
 
   const liveRuns = useMemo<DownloadRun[]>(
@@ -349,10 +434,20 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     [paginatedRuns, rawRuns],
   );
 
+  const { runById, latestByEpisode } = useMemo(() => {
+    const byId = new Map<string, DownloadRun>();
+    const byEpisode = new Map<number, DownloadRun>();
+    for (const row of loadedRuns) {
+      if (!byId.has(row.id)) byId.set(row.id, row);
+      if (row.episodeId != null && !byEpisode.has(row.episodeId)) byEpisode.set(row.episodeId, row);
+    }
+    return { runById: byId, latestByEpisode: byEpisode };
+  }, [loadedRuns]);
+  const liveEpisodes = useMemo(() => new Set(liveRuns.map((c) => c.episodeId)), [liveRuns]);
+
   const findRun = useCallback(
-    (id: string | null | undefined): DownloadRun | undefined =>
-      id ? loadedRuns.find((r) => r.id === id) : undefined,
-    [loadedRuns],
+    (id: string | null | undefined): DownloadRun | undefined => (id ? runById.get(id) : undefined),
+    [runById],
   );
 
   const activeEpKeys = useMemo(() => {
@@ -373,11 +468,23 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     const ids = new Set<number>();
     for (const [key, retry] of Object.entries(retryOrigins)) {
       const id = Number(key);
-      const latest = loadedRuns.find((row) => row.episodeId === id);
+      const latest = latestByEpisode.get(id);
       if (retry.pending || !latest || latest.id === retry.origin) ids.add(id);
     }
     return ids;
-  }, [loadedRuns, retryOrigins]);
+  }, [latestByEpisode, retryOrigins]);
+
+  const rawBatchProgress = useMemo(() => {
+    const map = new Map<string, { done: number; total: number }>();
+    for (const c of rawRuns ?? []) {
+      if (!c.batch) continue;
+      const batch = map.get(c.batch) ?? { done: 0, total: 0 };
+      batch.total += 1;
+      if (c.outcome === 'downloaded') batch.done += 1;
+      map.set(c.batch, batch);
+    }
+    return map;
+  }, [rawRuns]);
 
   const outcomesByBatch = useMemo(() => {
     const map = new Map<string, { failedIds: number[]; imported: number }>();
@@ -418,9 +525,9 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
       const ids = rawRuns
         ? outcomesByBatch.get(batchKey(h))?.failedIds
         : h.batch ? paginatedRuns?.batch_failures?.[h.batch] : [];
-      return (ids ?? []).filter((id) => !retried.has(id) && !liveRuns.some((c) => c.episodeId === id));
+      return (ids ?? []).filter((id) => !retried.has(id) && !liveEpisodes.has(id));
     },
-    [outcomesByBatch, liveRuns, paginatedRuns, rawRuns, retried],
+    [outcomesByBatch, liveEpisodes, paginatedRuns, rawRuns, retried],
   );
 
   const isFree = useCallback(
@@ -600,7 +707,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     const ids = body.episodeIds;
     const previous = downloadsStore.getSnapshot().retryOrigins;
     if (ids.some((id) => previous[id]?.pending || retried.has(id))) return;
-    const origins = ids.map((id) => ({ id, origin: loadedRuns.find((row) => row.episodeId === id)?.id ?? '' }));
+    const origins = ids.map((id) => ({ id, origin: latestByEpisode.get(id)?.id ?? '' }));
     await mut.retryDownload.mutateAsync({ body, origins });
   };
 
@@ -816,36 +923,8 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
   };
 
   const renderJobRow = (c: DownloadRun) => {
-    const L = c.live ?? {};
-    const muxing = (L.phase ?? '').startsWith('mux');
     const finishing = c.step ? FINISHING[c.step]?.(c) : undefined;
-    const raw = muxing ? (c.mux ? (100 * c.mux.done) / c.mux.total : null) : L.progress;
-    const num = raw == null || raw === '' ? Number.NaN : Number(raw);
-    const p = Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : null;
-    const moving = !finishing && p !== null;
-    const stat: string[] = finishing
-      ? [finishing]
-      : muxing
-        ? [
-            c.mux
-              ? `Muxing · ${gb(Math.min(c.mux.done, c.mux.total), 2)} of ${gb(c.mux.total, 2)} GB`
-              : 'Muxing',
-          ]
-        : moving
-          ? [
-              [
-                `${String(Math.floor(p))}%`,
-                L.total_tracks
-                  ? `${String(L.completed_tracks ?? 0)} of ${String(L.total_tracks)} tracks`
-                  : '',
-              ]
-                .filter(Boolean)
-                .join(' · '),
-              ...(L.speed ? [L.speed] : []),
-            ]
-          : [];
     const vo = videoTag(c.video_override);
-    const tracks = c.tracks ?? [];
     const batch = c.batch ?? '';
 
     return (
@@ -862,14 +941,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
             ) : null}
           </div>
           <div className="s">{epLine(c.sxxeyy, c.title)}</div>
-          <div className="job-progress">
-            {moving ? (
-              <ProgressTrack percentage={Math.floor(p)} label={runName(c)} />
-            ) : (
-              <div className="bar busy" role="progressbar" aria-label={runName(c)}>
-                <i />
-              </div>
-            )}
+          <JobProgress id={c.id} finishing={finishing} label={runName(c)}>
             {finishing ? null : (
               <BusyButton
                 busyLabel={busyMap[`s:${c.id}`]}
@@ -884,24 +956,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 <Icon name="stop" className="fill" />
               </BusyButton>
             )}
-          </div>
-          <div className="stat">
-            {stat.map((x, idx) => (
-              <span key={idx}>{x}</span>
-            ))}
-          </div>
-          {tracks.length > 0 ? (
-            <div className="tracks">
-              {tracks.map((t, idx) => (
-                <span className="trk" key={`${t.label}-${String(idx)}`}>
-                  {codecName(t.label)}
-                  {t.progress != null && t.progress < 100
-                    ? ` · ${String(Math.floor(t.progress))}%`
-                    : ''}
-                </span>
-              ))}
-            </div>
-          ) : null}
+          </JobProgress>
           {batch ? (
             <div className="job-acts">
               <BusyButton
@@ -1185,7 +1240,13 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     const held = waiting.filter((c) => Boolean(c.paused) && Boolean(c.batch));
     const heldSet = new Set(held);
     const plain = waiting.filter((c) => !heldSet.has(c));
-    const batches = [...new Set(held.map((c) => c.batch).filter((b): b is string => Boolean(b)))];
+    const heldByBatch = new Map<string, DownloadRun[]>();
+    for (const c of held) {
+      if (!c.batch) continue;
+      const inBatch = heldByBatch.get(c.batch);
+      if (inBatch) inBatch.push(c);
+      else heldByBatch.set(c.batch, [c]);
+    }
 
     return (
       <>
@@ -1244,11 +1305,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
           </div>
         ) : null}
 
-        {batches.length > 0 ? (
+        {heldByBatch.size > 0 ? (
           <div data-key="paused">
             <div className="sec">
               <h2>Paused</h2>
-              {batches.length > 1 || pausedAll || held.some((c) => Boolean(c.pause_all)) ? (
+              {heldByBatch.size > 1 || pausedAll || held.some((c) => Boolean(c.pause_all)) ? (
                 <BusyButton
                   busyLabel={busyMap['ra']}
                   className="btn sm"
@@ -1271,8 +1332,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
               {renderNote('ra')}
             </div>
             <div className="jobs board-card">
-              {batches.map((batch) => {
-                const cs = held.filter((c) => c.batch === batch);
+              {[...heldByBatch].map(([batch, cs]) => {
                 const first = cs[0];
                 if (!first) {
                   return null;
@@ -1280,9 +1340,7 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
                 let doneCount = 0;
                 let totalCount = cs.length;
                 if (rawRuns) {
-                  const allInBatch = rawRuns.filter((c) => c.batch === batch);
-                  doneCount = allInBatch.filter((c) => c.outcome === 'downloaded').length;
-                  totalCount = allInBatch.length;
+                  ({ done: doneCount, total: totalCount } = rawBatchProgress.get(batch) ?? { done: 0, total: 0 });
                 } else if (paginatedRuns?.batch_progress?.[batch]) {
                   doneCount = paginatedRuns.batch_progress[batch].done;
                   totalCount = paginatedRuns.batch_progress[batch].total;

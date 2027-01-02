@@ -1,9 +1,10 @@
-import { QueryClientProvider, useQuery, type InvalidateOptions, type InvalidateQueryFilters, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import { QueryClientProvider, replaceEqualDeep, useQuery, type InvalidateOptions, type InvalidateQueryFilters, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -149,8 +150,12 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     cachedLiveRuns = { runs: null, queue: '' };
   }
 
-  function applyLiveFrame(cards: LiveRunCard[], queue: string): void {
-    cachedLiveRuns = { runs: cards, queue };
+  function applyLiveFrame(frame: LiveRunCard[], queue: string): void {
+    // Cards that did not change keep their identity, so only what shows a changed one draws again.
+    const cards = replaceEqualDeep(cachedLiveRuns.runs, frame);
+    if (cards !== cachedLiveRuns.runs || queue !== cachedLiveRuns.queue) {
+      cachedLiveRuns = { runs: cards, queue };
+    }
     const cardById = new Map<string, LiveRunCard>(cards.map((card) => [card.id, card]));
 
     queryClient.setQueryData<Array<Record<string, unknown>>>(
@@ -274,7 +279,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     const startedEpoch = signInsEpoch;
     const data = await session.http.request(
       '/api/state',
-      signal === undefined ? { validate: parseStatePayload } : { signal, validate: parseStatePayload },
+      { validate: parseStatePayload, reuseUnchanged: true, ...(signal === undefined ? {} : { signal }) },
     );
     if (latestSignIns !== null && signInsEpoch > startedEpoch) {
       return { ...data, authentication: latestSignIns };
@@ -294,7 +299,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     try {
       const answer: MoviesPayload = await session.http.request(
         refresh ? '/api/movies?refresh=1' : '/api/movies',
-        { validate: parseMoviesPayload },
+        { validate: parseMoviesPayload, reuseUnchanged: !refresh },
       );
       if (!session.isCurrent(startGen)) {
         return answer;
@@ -646,15 +651,13 @@ export function AppRuntimeProvider({
     };
   }, [ownsRuntime, runtime]);
 
+  const value = useMemo(
+    () => ({ runtime, sessionSnapshot, bootError, retryBoot }),
+    [runtime, sessionSnapshot, bootError, retryBoot],
+  );
+
   return (
-    <AppRuntimeContext.Provider
-      value={{
-        runtime,
-        sessionSnapshot,
-        bootError,
-        retryBoot,
-      }}
-    >
+    <AppRuntimeContext.Provider value={value}>
       <QueryClientProvider client={runtime.queryClient}>{children}</QueryClientProvider>
     </AppRuntimeContext.Provider>
   );
@@ -720,17 +723,19 @@ export function useSession(): UseSessionResult {
 
 export function useAppState() {
   const { runtime, sessionSnapshot } = useAppRuntimeContext();
-  const query = useQuery({
+  // Read field by field: spreading the result would draw every reader again each time a refetch starts or ends.
+  const { data, error, errorUpdatedAt, isError, refetch } = useQuery({
     ...stateQueryOptions(runtime.http),
     queryFn: ({ signal }) => runtime.fetchState(signal),
     staleTime: 0,
     refetchOnMount: 'always',
     enabled: sessionSnapshot.status === 'app',
   });
+  const serviceNames = data?.service_names;
 
   const svc = useCallback(
-    (tag: string): string => query.data?.service_names?.[tag] ?? tag,
-    [query.data],
+    (tag: string): string => serviceNames?.[tag] ?? tag,
+    [serviceNames],
   );
 
   const updateSignIns = useCallback(
@@ -740,11 +745,14 @@ export function useAppState() {
     [runtime],
   );
 
-  const hasRadarr = Boolean(query.data?.config?.settings?.['radarr_url']);
+  const hasRadarr = Boolean(data?.config?.settings?.['radarr_url']);
 
   return {
-    ...query,
-    state: query.data,
+    error,
+    errorUpdatedAt,
+    isError,
+    refetch,
+    state: data,
     svc,
     hasRadarr,
     updateSignIns,
@@ -771,12 +779,19 @@ export function useCounts(): {
 }
 
 export function useLiveRuns(): LiveRunsState {
+  return useLiveRunsValue(wholeLiveRuns);
+}
+
+const wholeLiveRuns = (state: LiveRunsState): LiveRunsState => state;
+
+/** Draws again only when select's answer changes. Give back a number, a word or an object the state already holds. */
+export function useLiveRunsValue<T>(select: (state: LiveRunsState) => T): T {
   const runtime = useAppRuntime();
   const subscribe = useCallback(
     (onStoreChange: () => void) => runtime.live.subscribe(onStoreChange),
     [runtime],
   );
-  const getSnapshot = useCallback(() => runtime.getLiveRunsSnapshot(), [runtime]);
+  const getSnapshot = () => select(runtime.getLiveRunsSnapshot());
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

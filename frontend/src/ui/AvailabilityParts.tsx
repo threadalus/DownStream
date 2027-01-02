@@ -426,6 +426,18 @@ export function seriesAvailability(
     return created;
   };
 
+  let grouped: Map<number, AvailabilityEpisode[]> | undefined;
+  const episodesBySeason = () => {
+    if (!grouped) {
+      grouped = new Map();
+      for (const ep of eps ?? []) {
+        const season = grouped.get(ep.seasonNumber);
+        if (season) season.push(ep);
+        else grouped.set(ep.seasonNumber, [ep]);
+      }
+    }
+    return grouped;
+  };
   const localTitles = new Map<number, Map<string, AvailabilityEpisode | null>>();
   const matchEpisodes = (
     n: number,
@@ -437,10 +449,7 @@ export function seriesAvailability(
     if (!localTitles.has(n)) {
       localTitles.set(
         n,
-        uniqueTitles(
-          (eps ?? []).filter((e) => e.seasonNumber === n),
-          (e) => e.title,
-        ),
+        uniqueTitles(episodesBySeason().get(n) ?? [], (e) => e.title),
       );
     }
     const byKey = localTitles.get(n);

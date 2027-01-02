@@ -1,6 +1,6 @@
 import {
   createHashHistory,
-  createRootRoute,
+  createRootRouteWithContext,
   createRoute,
   createRouter,
   redirect,
@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-router';
 import { lazy, Suspense, useEffect, type ComponentType, type ReactNode } from 'react';
 import { AppShell } from '../app/AppShell';
+import type { AppRuntime } from '../app/AppRuntimeContext';
 import { useNavigation } from '../app/NavigationContext';
 import type { DownloadsScreenProps } from '../features/downloads/index';
 import type { MovieDetailScreenProps, MoviesScreenProps } from '../features/movies/index';
@@ -20,7 +21,9 @@ import type {
 } from '../features/series/index';
 import type { ServicesScreenProps } from '../features/services/index';
 import type { SettingsPart, SettingsScreenProps } from '../features/settings/index';
-import { ROUTER_PRELOAD_STALE_TIME_MS } from '../query/client';
+import { calendarWeekQueryOptions, localDayKey, scheduleQueryOptions } from '../features/schedule/scheduleHelpers';
+import { ROUTER_PRELOAD_STALE_TIME_MS, askAhead, beginVisit } from '../query/client';
+import { missingQueryOptions, moviesQueryOptions, uiConfigQueryOptions, upgradeGroupsQueryOptions, upgradesQueryOptions } from '../query/keys';
 
 const DIGITS_RE = /^\d+$/;
 const RUN_ID_RE = /^[\w-]+$/;
@@ -215,7 +218,27 @@ function redirectToSeries(): never {
   throw new Error('Unreachable redirect');
 }
 
-const rootRoute = createRootRoute({
+interface RouterContext {
+  readonly runtime: AppRuntime | undefined;
+}
+
+interface LoaderInput {
+  readonly context: RouterContext;
+  readonly cause: 'enter' | 'stay' | 'preload';
+}
+
+/**
+ * Loads the screen's code and, on its first visit, asks for its data at the same time instead of once it has been
+ * drawn empty. A preload fetches code alone.
+ */
+function firstVisit(load: () => Promise<void>, ask: (runtime: AppRuntime) => void) {
+  return ({ context: { runtime }, cause }: LoaderInput): Promise<void> => {
+    if (runtime && cause !== 'preload') ask(runtime);
+    return load();
+  };
+}
+
+const rootRoute = createRootRouteWithContext<RouterContext>()({
   component: AppShell,
 });
 
@@ -303,7 +326,9 @@ const seriesSetupRoute = createRoute({
 const moviesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/movies',
-  loader: MoviesScreen.load,
+  loader: firstVisit(MoviesScreen.load, (runtime) => {
+    askAhead(runtime.queryClient, { ...moviesQueryOptions(runtime.http), queryFn: () => runtime.fetchMovies() });
+  }),
   component: function MoviesRouteComponent() {
     return <MoviesScreen.Component />;
   },
@@ -329,7 +354,11 @@ const movieDetailRoute = createRoute({
 const scheduleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/schedule',
-  loader: ScheduleScreen.load,
+  loader: firstVisit(ScheduleScreen.load, (runtime) => {
+    askAhead(runtime.queryClient, calendarWeekQueryOptions(runtime.http, localDayKey(Date.now())));
+    askAhead(runtime.queryClient, scheduleQueryOptions(runtime.http));
+    askAhead(runtime.queryClient, { ...moviesQueryOptions(runtime.http), queryFn: () => runtime.fetchMovies() });
+  }),
   component: ScheduleScreen.Component,
 });
 
@@ -371,14 +400,18 @@ const downloadsLogRoute = createRoute({
 const catchUpRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/downloads/catchup',
-  loader: CatchUpScreen.load,
+  loader: firstVisit(CatchUpScreen.load, (runtime) => {
+    askAhead(runtime.queryClient, missingQueryOptions(runtime.http));
+  }),
   component: CatchUpScreen.Component,
 });
 
 const upgradesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/downloads/upgrades',
-  loader: UpgradesScreen.load,
+  loader: firstVisit(UpgradesScreen.load, (runtime) => {
+    askAhead(runtime.queryClient, upgradesQueryOptions(runtime.http));
+  }),
   component: UpgradesScreen.Component,
 });
 
@@ -467,7 +500,10 @@ const settingsDisplayRoute = createSettingsSectionRoute('display');
 const qualityRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings/quality',
-  loader: QualityScreen.load,
+  loader: firstVisit(QualityScreen.load, (runtime) => {
+    askAhead(runtime.queryClient, uiConfigQueryOptions(runtime.http));
+    askAhead(runtime.queryClient, upgradeGroupsQueryOptions(runtime.http));
+  }),
   component: function QualityRouteComponent() {
     return <QualityScreen.Component />;
   },
@@ -639,6 +675,7 @@ export const routeTree = rootRoute.addChildren([
 
 export interface CreateAppRouterOptions {
   history?: RouterHistory;
+  runtime?: AppRuntime;
 }
 
 let fallbackHistoryInstalled = false;
@@ -726,6 +763,7 @@ export function createAppRouter(options: CreateAppRouterOptions = {}) {
   installInputTracker();
   const router = createRouter({
     routeTree,
+    context: { runtime: options.runtime },
     history: options.history ?? createDownStreamHashHistory(),
     defaultPreload: 'intent',
     defaultPreloadStaleTime: ROUTER_PRELOAD_STALE_TIME_MS,
@@ -736,6 +774,7 @@ export function createAppRouter(options: CreateAppRouterOptions = {}) {
   // Snapshot keyboard vs pointer intent synchronously when navigation begins, before async loaders run.
   let navAllowTransition = true;
   router.subscribe('onBeforeNavigate', () => {
+    if (options.runtime) beginVisit(options.runtime.queryClient);
     if (suppressNextTransition) {
       suppressNextTransition = false;
       navAllowTransition = false;

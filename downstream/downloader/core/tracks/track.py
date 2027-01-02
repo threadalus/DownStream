@@ -270,17 +270,25 @@ def has_mp4_only_audio_entry(path: Path) -> bool:
     return False
 
 
+_UNPACK_BOX_HEAD = struct.Struct(">I4s").unpack_from
+_UNPACK_BOX_LARGE = struct.Struct(">Q").unpack_from
+
+
 def _iter_validated_boxes(
     data: bytes, start: int, end: int
 ) -> tuple[list[tuple[bytes, int, int]], tuple[str, int, str] | None]:
     boxes: list[tuple[bytes, int, int]] = []
     offset = start
+    unpack_head = _UNPACK_BOX_HEAD
+    unpack_large = _UNPACK_BOX_LARGE
     while offset + 8 <= end:
-        size, box_type, header = int.from_bytes(data[offset : offset + 4], "big"), data[offset + 4 : offset + 8], 8
+        size, box_type = unpack_head(data, offset)
+        header = 8
         if size == 1:
             if offset + 16 > end:
                 return boxes, ("truncated largesize nested box header", offset, "truncated_header")
-            size, header = int.from_bytes(data[offset + 8 : offset + 16], "big"), 16
+            (size,) = unpack_large(data, offset + 8)
+            header = 16
         elif size == 0:
             size = end - offset
         if box_type == b"uuid":
@@ -296,18 +304,68 @@ def _inspect_moof(moof: bytes) -> tuple[bool, tuple[str, int, str] | None]:
     # senc only: a decrypter detaches just the atom it consumed, so a PIFF uuid can
     # outlive a good decrypt. ISM arrives as senc via piff_senc_to_cenc.
     # structural walk: a 4CC byte scan collides with trun payload
-    body = 16 if len(moof) >= 4 and int.from_bytes(moof[:4], "big") == 1 else 8
-    if len(moof) < body:
+    moof_len = len(moof)
+    if moof_len < 8:
         return False, ("truncated moof box header", 0, "truncated_header")
+    unpack_head = _UNPACK_BOX_HEAD
+    unpack_large = _UNPACK_BOX_LARGE
+    top_size, _ = unpack_head(moof, 0)
+    body = 16 if top_size == 1 else 8
+    if moof_len < body:
+        return False, ("truncated moof box header", 0, "truncated_header")
+
     encrypted = False
-    children, first_error = _iter_validated_boxes(moof, body, len(moof))
-    for box_type, traf_body, traf_end in children:
-        if box_type != b"traf":
-            continue
-        traf_children, traf_error = _iter_validated_boxes(moof, traf_body, traf_end)
-        first_error = first_error or traf_error
-        if any(c == b"senc" and senc_protects_samples(moof, b, e) for c, b, e in traf_children):
-            encrypted = True
+    first_error: tuple[str, int, str] | None = None
+    offset = body
+    while offset + 8 <= moof_len:
+        size, box_type = unpack_head(moof, offset)
+        header = 8
+        if size == 1:
+            if offset + 16 > moof_len:
+                first_error = first_error or ("truncated largesize nested box header", offset, "truncated_header")
+                break
+            (size,) = unpack_large(moof, offset + 8)
+            header = 16
+        elif size == 0:
+            size = moof_len - offset
+        if box_type == b"uuid":
+            header += 16
+        if size < header or offset + size > moof_len:
+            first_error = first_error or ("malformed nested box size", offset, "malformed_box")
+            break
+        box_end = offset + size
+        if box_type == b"traf":
+            child_off = offset + header
+            while child_off + 8 <= box_end:
+                csize, ctype = unpack_head(moof, child_off)
+                cheader = 8
+                if csize == 1:
+                    if child_off + 16 > box_end:
+                        first_error = first_error or (
+                            "truncated largesize nested box header",
+                            child_off,
+                            "truncated_header",
+                        )
+                        break
+                    (csize,) = unpack_large(moof, child_off + 8)
+                    cheader = 16
+                elif csize == 0:
+                    csize = box_end - child_off
+                if ctype == b"uuid":
+                    cheader += 16
+                if csize < cheader or child_off + csize > box_end:
+                    first_error = first_error or ("malformed nested box size", child_off, "malformed_box")
+                    break
+                if ctype == b"senc" and senc_protects_samples(moof, child_off + cheader, child_off + csize):
+                    encrypted = True
+                child_off += csize
+            else:
+                if child_off < box_end:
+                    first_error = first_error or ("truncated trailing nested box", child_off, "truncated_header")
+        offset = box_end
+    else:
+        if offset < moof_len:
+            first_error = first_error or ("truncated trailing nested box", offset, "truncated_header")
     return encrypted, first_error
 
 
@@ -363,40 +421,51 @@ def assert_fragments_decrypted(path: Path) -> DecryptionCheck:
 
     try:
         file_size = path.stat().st_size
-        with path.open("rb", buffering=0) as f:
+        unpack_head = _UNPACK_BOX_HEAD
+        unpack_large = _UNPACK_BOX_LARGE
+        # Small 8 KiB buffer covers a whole moof plus the next mdat's 8-byte header in one
+        # read syscall while seeking directly over mdat payloads without reading them.
+        with path.open("rb", buffering=8192) as f:
             if file_size == 0:
                 fail_open_box("empty file", 0, "empty_file")
             start = 0
+            pos = 0
             while start + 8 <= file_size:
-                f.seek(start)
+                if pos != start:
+                    f.seek(start)
                 header = f.read(8)
+                pos = start + len(header)
                 if len(header) < 8:
                     fail_open_box("truncated box header", start, "truncated_header")
                     break
-                size = int.from_bytes(header[:4], "big")
+                size, box_type = unpack_head(header, 0)
                 box_header = 8
+                prefix = header
                 if size == 1:
                     large = f.read(8)
+                    pos += len(large)
                     if len(large) < 8:
                         fail_open_box("truncated largesize box header", start, "truncated_header")
                         break
-                    size = int.from_bytes(large, "big")
+                    (size,) = unpack_large(large, 0)
                     box_header = 16
+                    prefix = header + large
                 elif size == 0:
                     size = file_size - start
-                if header[4:8] == b"uuid":
+                if box_type == b"uuid":
                     box_header += 16
                 if size < box_header or start + size > file_size:
                     fail_open_box("malformed box size", start, "malformed_box")
                     break
-                if header[4:8] == b"moof":
+                if box_type == b"moof":
                     total += 1
-                    f.seek(start)
-                    moof_data = f.read(size)
-                    if len(moof_data) < size:
+                    body_len = size - len(prefix)
+                    body = f.read(body_len)
+                    pos += len(body)
+                    if len(body) < body_len:
                         fail_open_box("truncated moof box", start, "truncated_box")
                         break
-                    encrypted, nested_err = _inspect_moof(moof_data)
+                    encrypted, nested_err = _inspect_moof(prefix + body)
                     if nested_err is not None:
                         fail_open_box(nested_err[0], start + nested_err[1], nested_err[2])
                     if encrypted:

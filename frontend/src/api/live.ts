@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from '@tanstack/react-query';
 import {
   parseBusyPayload,
   parseCountsPayload,
@@ -189,13 +190,6 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
     }
   }
 
-  function notifyCounts(next: CountsPayload | null): void {
-    options.onCounts?.(next);
-    for (const listener of [...countsListeners]) {
-      listener(next);
-    }
-  }
-
   function updateCounts(answer: CountsPayload, request: number, source: 'counts' | 'busy'): CountsPayload {
     const { running, queued, approvals, audio_questions, inbox_error, unread } = answer;
     const freshInbox = request > inboxRequest && (inbox_error !== undefined || audio_questions !== undefined);
@@ -224,9 +218,14 @@ export function createLiveController(options: LiveControllerOptions): LiveContro
       delete next.inbox_error;
       inboxRecoveryAsked = false;
     }
-    counts = next;
-    notifyCounts(next);
-    return next;
+    const shared = replaceEqualDeep(counts, next);
+    const changed = shared !== counts;
+    counts = shared;
+    options.onCounts?.(shared);
+    if (changed) {
+      for (const listener of [...countsListeners]) listener(shared);
+    }
+    return shared;
   }
 
   function askCounts(): Promise<CountsPayload | null> {

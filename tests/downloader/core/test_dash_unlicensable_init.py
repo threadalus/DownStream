@@ -10,8 +10,8 @@ from uuid import UUID
 
 import pytest
 
-from tests.downloader.core.test_dash_collapse_integration import clear_cancel as clear_cancel  # noqa: F401
-from tests.downloader.core.test_dash_collapse_integration import server as server  # noqa: F401
+from tests.downloader.core.test_dash_collapse_integration import clear_cancel as clear_cancel
+from tests.downloader.core.test_dash_collapse_integration import server as server
 from tests.downloader.core.test_kid_windows import box, full, moof, movie
 from downstream.downloader.core.api.errors import APIErrorCode, categorize_exception
 from downstream.downloader.core.constants import DOWNLOAD_LICENCE_ONLY

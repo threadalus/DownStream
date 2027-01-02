@@ -197,7 +197,7 @@ def build_context(
     try:
         for key, value in title.build_template_context(media_info, show_service=True).items():
             context[key] = "" if value is None else str(value)
-    except Exception as e:  # noqa: BLE001 - a naming quirk must never stop the download
+    except Exception as e:  # a naming quirk must never stop the download
         log.debug("Could not build post-script metadata context: %s", e)
 
     context["vcodec"] = context.get("video", "")

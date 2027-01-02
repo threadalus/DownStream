@@ -16,7 +16,6 @@ keys per sample group needs an external decrypter.
 from __future__ import annotations
 
 import contextlib
-import shutil
 import struct
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -24,10 +23,12 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import UUID
 
-from Cryptodome.Cipher import AES
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 BLOCK = 16
 ZERO_KID = UUID(int=0)
+_ZERO_IV = b"\x00" * BLOCK
+_STREAM_BUF = 1024 * 1024
 
 # Sample entry types whose child boxes (`sinf` among them) start at a fixed offset.
 _AUDIO_ENTRY_TYPES = {b"enca"}
@@ -389,26 +390,66 @@ def _parse_moof(data: bytes, moof_offset: int, layout: Layout) -> list[_Fragment
     return fragments
 
 
+def _aes_cbc_decrypt(key: bytes, iv: bytes, data: bytes | bytearray | memoryview) -> bytes:
+    decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    return decryptor.update(data) + decryptor.finalize()
+
+
 def decrypt_sample(
     buf: bytearray, offset: int, size: int, key: bytes, iv: bytes, entry: SampleEntry, pairs: list
 ) -> None:
     """Decrypt one cbcs sample in place. The IV restarts at every subsample."""
     ranges = pairs or [(0, size)]
+    mv = memoryview(buf)
     pos = offset
-    for clear, protected in ranges:
-        pos += clear
-        cipher = AES.new(key, AES.MODE_CBC, iv)
-        end = pos + protected
-        if entry.crypt_block == 0:
+    if entry.crypt_block == 0:
+        if len(ranges) == 1:
+            clear, protected = ranges[0]
+            pos += clear
             run = (protected // BLOCK) * BLOCK
             if run:
-                buf[pos : pos + run] = cipher.decrypt(bytes(buf[pos : pos + run]))
-        else:
-            cursor = pos
-            while end - cursor >= BLOCK:
-                run = min(entry.crypt_block * BLOCK, ((end - cursor) // BLOCK) * BLOCK)
-                buf[cursor : cursor + run] = cipher.decrypt(bytes(buf[cursor : cursor + run]))
-                cursor += run + entry.skip_block * BLOCK
+                mv[pos : pos + run] = _aes_cbc_decrypt(key, iv, mv[pos : pos + run])
+            return
+        chunks: list[bytes | memoryview] = []
+        spans: list[tuple[int, int]] = []
+        for clear, protected in ranges:
+            pos += clear
+            run = (protected // BLOCK) * BLOCK
+            if run:
+                chunks.append(iv)
+                chunks.append(mv[pos : pos + run])
+                spans.append((pos, run))
+            pos += protected
+        if spans:
+            plain_mv = memoryview(_aes_cbc_decrypt(key, _ZERO_IV, b"".join(chunks)))
+            cursor = 0
+            for start, run in spans:
+                cursor += BLOCK
+                mv[start : start + run] = plain_mv[cursor : cursor + run]
+                cursor += run
+            plain_mv.release()
+        return
+
+    crypt_bytes = entry.crypt_block * BLOCK
+    skip_bytes = entry.skip_block * BLOCK
+    for clear, protected in ranges:
+        pos += clear
+        end = pos + protected
+        chunks = []
+        spans = []
+        cursor = pos
+        while end - cursor >= BLOCK:
+            run = min(crypt_bytes, ((end - cursor) // BLOCK) * BLOCK)
+            chunks.append(mv[cursor : cursor + run])
+            spans.append((cursor, run))
+            cursor += run + skip_bytes
+        if spans:
+            plain_mv = memoryview(_aes_cbc_decrypt(key, iv, b"".join(chunks)))
+            out_pos = 0
+            for start, run in spans:
+                mv[start : start + run] = plain_mv[out_pos : out_pos + run]
+                out_pos += run
+            plain_mv.release()
         pos = end
 
 
@@ -456,6 +497,92 @@ def unpack_samples(frame: bytes) -> list[bytes]:
     return samples
 
 
+def _copy_exact(src: BinaryIO, dst: BinaryIO, length: int) -> None:
+    """Stream exactly `length` bytes from `src` to `dst` in 1 MiB chunks."""
+    remaining = length
+    while remaining > 0:
+        chunk = src.read(min(_STREAM_BUF, remaining))
+        if not chunk:
+            raise EOFError(f"Unexpected EOF while copying {length} bytes ({remaining} remaining)")
+        dst.write(chunk)
+        remaining -= len(chunk)
+
+
+def _read_exact(src: BinaryIO, length: int) -> bytearray:
+    """Read `length` bytes from `src` into a mutable bytearray."""
+    buf = bytearray(length)
+    mv = memoryview(buf)
+    pos = 0
+    while pos < length:
+        n = src.readinto(mv[pos:])  # type: ignore[attr-defined]
+        if not n:
+            raise EOFError(f"Unexpected EOF while reading {length} bytes (got {pos})")
+        pos += n
+    mv.release()
+    return buf
+
+
+def _decrypt_fragment_buf(
+    buf: bytearray,
+    span_start: int,
+    fragment: _Fragment,
+    entry: SampleEntry,
+    key: bytes | SampleDecrypter,
+) -> None:
+    """Decrypt every sample of `fragment` inside `buf` (which begins at file offset `span_start`)."""
+    if callable(key):
+        _decrypt_with(key, buf, span_start, fragment)
+        return
+    if entry.crypt_block == 0 and len(fragment.samples) > 1:
+        # Batch every full-sample / subsample CBC run in the fragment into one OpenSSL call.
+        mv = memoryview(buf)
+        chunks: list[bytes | memoryview] = []
+        spans: list[tuple[int, int]] = []
+        for number, (offset, size) in enumerate(fragment.samples):
+            iv = fragment.ivs[number] if number < len(fragment.ivs) and fragment.ivs[number] else entry.constant_iv
+            if len(iv) < BLOCK:
+                iv = iv.ljust(BLOCK, b"\x00")
+            pairs = fragment.subsamples[number] if number < len(fragment.subsamples) else []
+            pos = offset - span_start
+            for clear, protected in pairs or [(0, size)]:
+                pos += clear
+                run = (protected // BLOCK) * BLOCK
+                if run:
+                    chunks.append(iv)
+                    chunks.append(mv[pos : pos + run])
+                    spans.append((pos, run))
+                pos += protected
+        if spans:
+            plain_mv = memoryview(_aes_cbc_decrypt(key, _ZERO_IV, b"".join(chunks)))
+            cursor = 0
+            for start, run in spans:
+                cursor += BLOCK
+                mv[start : start + run] = plain_mv[cursor : cursor + run]
+                cursor += run
+            plain_mv.release()
+        mv.release()
+        return
+    for number, (offset, size) in enumerate(fragment.samples):
+        iv = fragment.ivs[number] if number < len(fragment.ivs) and fragment.ivs[number] else entry.constant_iv
+        if len(iv) < BLOCK:
+            iv = iv.ljust(BLOCK, b"\x00")
+        pairs = fragment.subsamples[number] if number < len(fragment.subsamples) else []
+        decrypt_sample(buf, offset - span_start, size, key, iv, entry, pairs)
+
+
+def _resolve_fragment_entry(fragment: _Fragment, layout: Layout) -> SampleEntry | None:
+    if not fragment.samples:
+        return None
+    track = layout.tracks[fragment.track_id]
+    entry = next((e for e in track.entries if e.index == fragment.entry_index), None)
+    if entry is None:
+        raise ValueError(
+            f"Fragment of track {fragment.track_id} names stsd entry {fragment.entry_index}, "
+            f"which the moov does not have"
+        )
+    return entry if entry.protected else None
+
+
 def decrypt_file(path: Path, key_for: KeyResolver) -> None:
     """Decrypt every cbcs fragment of `path` in place, with the content key `key_for` names per sample entry.
 
@@ -486,26 +613,66 @@ def decrypt_file(path: Path, key_for: KeyResolver) -> None:
 
     work_path = path.with_stem(f"{path.stem}_decrypted")
     try:
-        shutil.copyfile(path, work_path)
-        with work_path.open("r+b") as fh:
-            for box_type, _header, start, size in list(_top_level(fh)):
-                if box_type == b"moov":
-                    fh.seek(start)
-                    moov = bytearray(fh.read(size))
-                    strip_moov_protection(moov, parse_moov(moov))
-                    fh.seek(start)
-                    fh.write(moov)
-                elif box_type == b"moof":
-                    fh.seek(start)
-                    moof = bytearray(fh.read(size))
-                    fragments = _parse_moof(moof, start, layout)
-                    for fragment in fragments:
-                        for offset in fragment.neutralise:
-                            _rename_box(moof, offset, b"free")
-                    fh.seek(start)
-                    fh.write(moof)
-                    for fragment in fragments:
-                        _decrypt_fragment(fh, fragment, layout, keys)
+        # Single streaming pass: read each box once from `path`, decrypt in memory, write once to `work_path`.
+        with path.open("rb", buffering=_STREAM_BUF) as src:
+            boxes = list(_top_level(src))
+            src.seek(0)
+            pending: list[tuple[int, int, _Fragment, SampleEntry]] = []
+            with work_path.open("w+b", buffering=_STREAM_BUF) as dst:
+                for box_type, _header, start, size in boxes:
+                    box_end = start + size
+                    if box_type == b"moov":
+                        moov = _read_exact(src, size)
+                        strip_moov_protection(moov, parse_moov(moov))
+                        dst.write(moov)
+                    elif box_type == b"moof":
+                        moof = _read_exact(src, size)
+                        fragments = _parse_moof(moof, start, layout)
+                        for fragment in fragments:
+                            for offset in fragment.neutralise:
+                                _rename_box(moof, offset, b"free")
+                        dst.write(moof)
+                        for fragment in fragments:
+                            frag_entry = _resolve_fragment_entry(fragment, layout)
+                            if frag_entry is None:
+                                continue
+                            span_start = min(offset for offset, _ in fragment.samples)
+                            span_end = max(offset + length for offset, length in fragment.samples)
+                            if span_end <= box_end:
+                                # Exotic backward reference into an earlier box already written to dst.
+                                dst.flush()
+                                _decrypt_fragment(dst, fragment, layout, keys)
+                                dst.seek(box_end)
+                            else:
+                                pending.append((span_start, span_end, fragment, frag_entry))
+                    else:
+                        ready = [item for item in pending if item[0] >= start and item[1] <= box_end]
+                        if ready:
+                            ready.sort(key=lambda item: item[0])
+                            non_overlapping = all(a[1] <= b[0] for a, b in zip(ready, ready[1:], strict=False))
+                        else:
+                            non_overlapping = False
+                        if ready and non_overlapping:
+                            ready_ids = {id(item) for item in ready}
+                            pending = [item for item in pending if id(item) not in ready_ids]
+                            cursor = start
+                            for span_start, span_end, fragment, entry in ready:
+                                if span_start > cursor:
+                                    _copy_exact(src, dst, span_start - cursor)
+                                buf = _read_exact(src, span_end - span_start)
+                                _decrypt_fragment_buf(
+                                    buf, span_start, fragment, entry, keys[(fragment.track_id, entry.index)]
+                                )
+                                dst.write(buf)
+                                cursor = span_end
+                            if cursor < box_end:
+                                _copy_exact(src, dst, box_end - cursor)
+                        else:
+                            _copy_exact(src, dst, size)
+                if pending:
+                    dst.flush()
+                    for _, _, fragment, _ in pending:
+                        _decrypt_fragment(dst, fragment, layout, keys)
         work_path.replace(path)
     finally:
         with contextlib.suppress(OSError):
@@ -515,31 +682,15 @@ def decrypt_file(path: Path, key_for: KeyResolver) -> None:
 def _decrypt_fragment(
     fh: BinaryIO, fragment: _Fragment, layout: Layout, keys: dict[tuple[int, int], bytes | SampleDecrypter]
 ) -> None:
-    if not fragment.samples:
-        return
-    track = layout.tracks[fragment.track_id]
-    entry = next((e for e in track.entries if e.index == fragment.entry_index), None)
+    entry = _resolve_fragment_entry(fragment, layout)
     if entry is None:
-        raise ValueError(
-            f"Fragment of track {fragment.track_id} names stsd entry {fragment.entry_index}, "
-            f"which the moov does not have"
-        )
-    if not entry.protected:
         return
-    key = keys[(track.track_id, entry.index)]
+    key = keys[(fragment.track_id, entry.index)]
     span_start = min(offset for offset, _ in fragment.samples)
     span_end = max(offset + size for offset, size in fragment.samples)
     fh.seek(span_start)
     buf = bytearray(fh.read(span_end - span_start))
-    if callable(key):
-        _decrypt_with(key, buf, span_start, fragment)
-    else:
-        for number, (offset, size) in enumerate(fragment.samples):
-            iv = fragment.ivs[number] if number < len(fragment.ivs) and fragment.ivs[number] else entry.constant_iv
-            if len(iv) < BLOCK:
-                iv = iv.ljust(BLOCK, b"\x00")
-            pairs = fragment.subsamples[number] if number < len(fragment.subsamples) else []
-            decrypt_sample(buf, offset - span_start, size, key, iv, entry, pairs)
+    _decrypt_fragment_buf(buf, span_start, fragment, entry, key)
     fh.seek(span_start)
     fh.write(buf)
 

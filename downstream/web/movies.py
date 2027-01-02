@@ -35,7 +35,7 @@ import shutil
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -100,6 +100,8 @@ def radarr_setup(coord=None) -> tuple[str, str]:
 def said(text, key: str) -> str:
     """Radarr's own words, never its API key: a command's message can quote a request it logged."""
     text = str(text or "")
+    if not text:
+        return ""
     return re.sub(re.escape(key), "•••", text, flags=re.IGNORECASE) if key else text
 
 
@@ -142,6 +144,20 @@ def ladder_fingerprint(ladder: dict | None, config: Mapping | None = None) -> st
     return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
+def ladder_lookup(config: Mapping) -> Callable[[Mapping], tuple[dict | None, str]]:
+    """An entry's ladder and its fingerprint, each ladder worked out once for a pass over the library."""
+    known: dict[str, tuple[dict | None, str]] = {}
+
+    def lookup(entry: Mapping) -> tuple[dict | None, str]:
+        name = str(entry.get("ladder") or "")
+        if name not in known:
+            ladder = movie_ladder(entry, config)
+            known[name] = ladder, ladder_fingerprint(ladder, config)
+        return known[name]
+
+    return lookup
+
+
 def safe_locator(value: object) -> str:
     """A catalogue locator safe to store and return: non-empty, no leading '-', no URL or query/fragment secrets."""
     text = str(value or "").strip()
@@ -165,6 +181,18 @@ def waiting(tmdb: int, downloads: Path) -> list[Path]:
     """The videos a movie's download left for Radarr."""
     root = movie_root(tmdb, downloads)
     return sonarr_sync.videos_in(root) if root.is_dir() and not root.is_symlink() else []
+
+
+def waiting_lookup(downloads: Path) -> Callable[[int], bool]:
+    """Whether a movie's download left a video for Radarr, looking only in the folders one listing of downloads has."""
+    try:
+        with os.scandir(downloads) as scan:
+            folders = {e.name for e in scan if e.name.startswith("radarr-")}
+    except FileNotFoundError:
+        folders = set()
+    except OSError:  # a mount can allow access by name without allowing its listing
+        return lambda tmdb: bool(waiting(tmdb, downloads))
+    return lambda tmdb: bool(folders) and movie_root(tmdb, downloads).name in folders and bool(waiting(tmdb, downloads))
 
 
 def _ensure_movies_migrated(db: state_db.StateDB) -> None:
@@ -1101,21 +1129,21 @@ def _improves_file(movie: Mapping, ladder: Mapping, step: int, track: Mapping) -
     )
 
 
-def active_movies(coord) -> set[int]:
+def active_movies(coord, records: Sequence[jobs.DownstreamJob] | None = None) -> set[int]:
     """The TMDB ids a movie job still works on (waiting, running or paused)."""
     busy = set()
-    for job in coord.job_store().load():
+    for job in coord.job_store().load() if records is None else records:
         tmdb = job.request.effective_options.get("radarr_tmdb")
         if job.state in jobs.ACTIVE_JOB_STATES and isinstance(tmdb, int):
             busy.add(tmdb)
     return busy
 
 
-def failed_downloads(coord) -> dict[int, tuple[float, str]]:
+def failed_downloads(coord, records: Sequence[jobs.DownstreamJob] | None = None) -> dict[int, tuple[float, str]]:
     """Per TMDB id whose newest job failed: when it ended and why, its run's own cause (a failure before any video
     leaves nothing for Radarr, so no import tells it)."""
     newest: dict[int, jobs.DownstreamJob] = {}
-    for job in coord.job_store().load():
+    for job in coord.job_store().load() if records is None else records:
         tmdb = job.request.effective_options.get("radarr_tmdb")
         if isinstance(tmdb, int) and (tmdb not in newest or job.created_at > newest[tmdb].created_at):
             newest[tmdb] = job
@@ -1541,14 +1569,16 @@ def where(
     tmdb = int(movie["tmdbId"])
     norm_url = url.rstrip("/")
     has_file = bool(movie.get("hasFile"))
+    if has_waiting is None:
+        has_waiting = bool(waiting(tmdb, downloads))
+    if not own and not has_waiting and not job_failed:  # most of a library: nothing was ever asked for it here
+        return "downloading" if tmdb in busy or tmdb in importing else "imported" if has_file else "missing", ""
     told = own.get("failed") or own.get("stopped") or {}
     current_file = (movie.get("movieFile") or {}).get("id") if has_file else None
     replace = _active_replace(own, movie, norm_url)
     replace_at = float(replace.get("at") or 0) if replace else 0.0
     imported_at = float((own.get("imported") or {}).get("at") or 0)
     active_pending = _active_pending(own, movie, norm_url)
-    if has_waiting is None:
-        has_waiting = bool(waiting(tmdb, downloads))
     active_wait = bool(active_pending or (has_waiting and (not has_file or replace is not None)))
     retired_failure = (
         has_file
@@ -1582,19 +1612,28 @@ def covers_file(report: Mapping, movie: Mapping) -> bool:
 
 
 def last_search(
-    own: dict, entry: dict, config: dict, movie: dict | None = None, *, any_file: bool = False
+    own: dict,
+    entry: dict,
+    config: dict,
+    movie: dict | None = None,
+    *,
+    any_file: bool = False,
+    ladders: Callable[[Mapping], tuple[dict | None, str]] | None = None,
 ) -> dict | None:
     """The movie's last search, while the ladder, service priority, and Radarr identity still match. any_file: one made
     for another file too, to show but never to replace from."""
-    report, ladder = own.get("search"), movie_ladder(entry, config)
-    if not isinstance(report, dict) or (report.get("ladder_name") or "") != (ladder["name"] if ladder else ""):
+    report = own.get("search")
+    if not isinstance(report, dict):
+        return None
+    ladder, stamp = (ladders or ladder_lookup(config))(entry)
+    if (report.get("ladder_name") or "") != (ladder["name"] if ladder else ""):
         return None
     if any(
         not m.get("catalog") and display_services.display_services_for_adapter(m.get("service", ""))
         for m in report.get("matches") or []
     ):
         return None
-    if (report.get("ladder_stamp") or "") != ladder_fingerprint(ladder, config):
+    if (report.get("ladder_stamp") or "") != stamp:
         return None
     if movie is not None and ladder and "profile" in ladder:
         current = profiles.disk(ladder, movie.get("movieFile") or {})["stamp"] if movie.get("hasFile") else None
@@ -1722,7 +1761,13 @@ def upgrade_eligible(movie: Mapping, entry: Mapping, config: Mapping, configured
 
 
 def upgrade_from_report(
-    movie: Mapping, report: Mapping, entry: Mapping, config: Mapping, *, checked: str | None = None
+    movie: Mapping,
+    report: Mapping,
+    entry: Mapping,
+    config: Mapping,
+    *,
+    checked: str | None = None,
+    ladders: Callable[[Mapping], tuple[dict | None, str]] | None = None,
 ) -> dict | None:
     """First verified improvement in a movie search, already ranked across services."""
     file = movie.get("movieFile")
@@ -1733,7 +1778,7 @@ def upgrade_from_report(
         or entry.get("skip_upgrades")
     ):
         return None
-    ladder = movie_ladder(entry, config)
+    ladder, stamp = (ladders or ladder_lookup(config))(entry)
     profile = ladder.get("profile") if ladder else None
     if profile is not None and not profile.get("upgrades"):
         return None
@@ -1798,7 +1843,7 @@ def upgrade_from_report(
             "upgrade_reason": reason,
             **({"current_service": current} if current else {}),
             **({"decision": decision} if decision else {}),
-            "profile_stamp": ladder_fingerprint(ladder, config),
+            "profile_stamp": stamp,
             "checked": checked
             or datetime.fromtimestamp(_latest_search(report) or time.time(), timezone.utc).isoformat(),
         }
@@ -1816,27 +1861,27 @@ def _checked_timestamp(value: object) -> float:
 
 def upgrade_listing(coord: JobCoordinator, library: list[dict], stored: list[dict], url: str) -> list[dict]:
     """A newer complete search replaces a stored finding, even when it finds no upgrade."""
-    config = sonarr_sync.read_file(coord)
+    config = coord.config_store.read_raw()
     entries, state = movie_entries(config), read_state(coord)
     saved = {item["tmdbId"]: item for item in stored if item.get("kind") == "movie" and type(item.get("tmdbId")) is int}
+    checked = {int(key) for key, own in state.items() if own.get("search") and key.isdecimal()} | saved.keys()
     busy, downloads = active_movies(coord), coord.downloads_dir()
+    ladders, has_waiting = ladder_lookup(config), waiting_lookup(downloads)
     out = []
     for movie in library:
-        tmdb, file = movie.get("tmdbId"), movie.get("movieFile")
-        if (
-            type(tmdb) is not int
-            or not movie.get("hasFile")
-            or not isinstance(file, dict)
-            or type(file.get("id")) is not int
-        ):
+        tmdb = movie.get("tmdbId")
+        if type(tmdb) is not int or tmdb not in checked:
+            continue
+        file = movie.get("movieFile")
+        if not movie.get("hasFile") or not isinstance(file, dict) or type(file.get("id")) is not int:
             continue
         own, entry = state.get(str(tmdb), {}), entries.get(tmdb, {})
-        if entry.get("skip_upgrades") or (not own.get("search") and tmdb not in saved):
+        if entry.get("skip_upgrades"):
             continue
         imported = own.get("imported") or {}
         item = saved.get(tmdb)
         if item:
-            ladder = movie_ladder(entry, config)
+            ladder, stamp = ladders(entry)
             if (
                 type(item.get("movieFileId")) is not int
                 or item.get("movieFileId") != file.get("id")
@@ -1846,16 +1891,16 @@ def upgrade_listing(coord: JobCoordinator, library: list[dict], stored: list[dic
                 or not item["title_id"]
                 or not isinstance(item.get("title"), str)
                 or not item["title"]
-                or item.get("profile_stamp") != ladder_fingerprint(ladder, config)
+                or item.get("profile_stamp") != stamp
                 or (ladder and "profile" in ladder and not ladder["profile"].get("upgrades"))
             ):
                 item = None
-        report = last_search(own, entry, config, movie)
+        report = last_search(own, entry, config, movie, ladders=ladders)
         if report and (
             not item or not item.get("checked") or _latest_search(report) >= _checked_timestamp(item["checked"])
         ):
             try:
-                fresh = upgrade_from_report(movie, report, entry, config)
+                fresh = upgrade_from_report(movie, report, entry, config, ladders=ladders)
             except (KeyError, TypeError, ValueError):
                 fresh = None
             if fresh or not search_incomplete(report):
@@ -1875,7 +1920,8 @@ def upgrade_listing(coord: JobCoordinator, library: list[dict], stored: list[dic
                 **item,
                 "poster": images.get("poster"),
                 "fanart": images.get("fanart"),
-                "running": where(movie, own, busy, downloads, url=url)[0] == "downloading",
+                "running": where(movie, own, busy, downloads, url=url, has_waiting=has_waiting(tmdb))[0]
+                == "downloading",
             }
         )
     return sorted(out, key=lambda item: (str(item.get("title") or "").casefold(), item["tmdbId"]))
@@ -1897,50 +1943,72 @@ def skipped_upgrades(config: Mapping, library: list[dict]) -> list[dict]:
     return sorted(out, key=lambda item: (item["title"].casefold(), item["id"]))
 
 
+RUN_TIME = re.compile(r"(?:(\d{1,3}):)?(\d{1,2}):(\d{2})")
+
+
 def _file_summary(file: dict) -> dict | None:
     info = file.get("mediaInfo")
-    if not isinstance(info, dict):
-        info = {}
+    get = info.get if isinstance(info, dict) else {}.get
+    shape = (
+        get("resolution"),
+        get("width"),
+        get("height"),
+        get("videoCodec"),
+        get("videoDynamicRangeType"),
+        get("audioCodec"),
+        get("audioLanguages"),
+        get("subtitles"),
+    )
+    try:
+        known, dynamic = _media_shape(*shape)
+    except TypeError:  # a list or an object where Radarr has text
+        known, dynamic = _media_shape.__wrapped__(*shape)
+    size, run_time, channels = _positive(file.get("size")), get("runTime"), get("audioChannels")
+    seconds = 0
+    if size and isinstance(run_time, str) and (parts := RUN_TIME.fullmatch(run_time.strip())):
+        hours, minutes, rest = parts.groups()
+        seconds = int(hours or 0) * 3600 + int(minutes) * 60 + int(rest)
+    summary = {
+        **known,
+        "videoBitrate": _positive(get("videoBitrate")) or None,
+        "averageBitrate": round(size * 8 / seconds) if seconds else None,
+        "channels": channels if type(channels) in (int, float) and channels > 0 else None,
+        "size": size or None,
+        "releaseGroup": _media_label(file.get("releaseGroup")),
+    }
+    if dynamic:
+        summary["track"] = {"range": dynamic}
+    return summary if any(summary.values()) else None
+
+
+@functools.lru_cache(maxsize=1024, typed=True)
+def _media_shape(
+    resolution, width, height, video, dynamic, audio, audio_languages, subtitles
+) -> tuple[dict[str, object], str]:
+    """What the files of a library have in common: a few dozen of these describe thousands."""
 
     def languages(value) -> list[str]:
         return list(_media_languages(value)) if isinstance(value, str) else []
 
-    height = _media_height(
-        _media_label(info.get("resolution")), _positive(info.get("width")), _positive(info.get("height"))
-    )
-    size = _positive(file.get("size"))
-    duration = _media_label(info.get("runTime"))
-    seconds = 0
-    if duration and re.fullmatch(r"(?:\d{1,3}:)?\d{1,2}:\d{2}", duration):
-        for part in duration.split(":"):
-            seconds = seconds * 60 + int(part)
-    channels = info.get("audioChannels")
-    dynamic = quality.norm_range_name(_media_label(info.get("videoDynamicRangeType"))).replace("HDR10PLUS", "HDR10P")
-    summary = {
-        "height": height,
-        "video": quality.norm_codec_name(_media_label(info.get("videoCodec"))),
-        "videoBitrate": _positive(info.get("videoBitrate")) or None,
-        "averageBitrate": round(size * 8 / seconds) if size and seconds else None,
-        "audio": _media_label(info.get("audioCodec")),
-        "channels": channels if type(channels) in (int, float) and channels > 0 else None,
-        "audioLanguages": languages(info.get("audioLanguages")),
-        "subtitles": languages(info.get("subtitles")),
-        "size": size or None,
-        "releaseGroup": _media_label(file.get("releaseGroup")),
-    }
-    if dynamic and dynamic != "SDR":
-        summary["track"] = {"range": "DV" if dynamic.startswith("DV") else dynamic}
-    return summary if any(summary.values()) else None
+    kind = quality.norm_range_name(_media_label(dynamic)).replace("HDR10PLUS", "HDR10P")
+    return {
+        "height": _media_height(_media_label(resolution), _positive(width), _positive(height)),
+        "video": quality.norm_codec_name(_media_label(video)),
+        "audio": _media_label(audio),
+        "audioLanguages": languages(audio_languages),
+        "subtitles": languages(subtitles),
+    }, "" if kind == "SDR" else "DV" if kind.startswith("DV") else kind
 
 
 def _release_date(value: object) -> str | None:
     """Radarr's calendar day, even when it supplies a timestamp with an offset."""
-    if not isinstance(value, str) or not re.match(r"\d{4}-\d{2}-\d{2}(?:T|$)", value):
-        return None
+    if not isinstance(value, str) or value[4:8:3] != "--" or value[10:11] not in ("", "T"):
+        return None  # fromisoformat also reads weeks (2026-W18-3) and dates without dashes
     try:
-        return datetime.fromisoformat(value).date().isoformat()
+        datetime.fromisoformat(value)
     except ValueError:
         return None
+    return value[:10]
 
 
 def listing(
@@ -1957,36 +2025,32 @@ def listing(
     with sonarr_sync.on_coordinator(coord) as coord:
         config = coord.config_store.read_raw()
         entries = movie_entries(config)
-        state, busy, downloads = read_state(coord), active_movies(coord), coord.downloads_dir()
-        job_failures = failed_downloads(coord)
+        records = coord.job_store().load()
+        state, busy, downloads = read_state(coord), active_movies(coord, records), coord.downloads_dir()
+        job_failures = failed_downloads(coord, records)
         out = []
         if library is None:
             library = radarr.radarr_movies(url, key)
-        try:
-            with os.scandir(downloads) as scan:
-                folders = {e.name for e in scan if e.name.startswith("radarr-")}
-        except FileNotFoundError:
-            folders = set()
-        except OSError:
-            folders = None  # A mount can allow access by name without allowing directory listing.
+        ladders, has_waiting = ladder_lookup(config), waiting_lookup(downloads)
         for m in library:
-            if not isinstance(m.get("tmdbId"), int):
+            tmdb = m.get("tmdbId")
+            if not isinstance(tmdb, int):
                 continue
-            if m.get("movieFile") and not isinstance(m["movieFile"], dict):
-                m = {**m, "movieFile": {}}
-            art = {i.get("coverType"): i.get("remoteUrl") for i in m.get("images") or [] if isinstance(i, dict)}
-            entry = entries.get(m["tmdbId"]) or {}
-            own = state.get(str(m["tmdbId"])) or {}
-            tmdb = m["tmdbId"]
-            has_waiting = (folders is None or f"radarr-{tmdb}" in folders) and bool(waiting(tmdb, downloads))
-            status, why = where(m, own, busy, downloads, job_failures.get(tmdb), url=url, has_waiting=has_waiting)
-            search = last_search(own, entry, config, m, any_file=True)
+            file = m.get("movieFile")
+            if file and not isinstance(file, dict):
+                file = {}
+                m = {**m, "movieFile": file}
+            has_file, title = m.get("hasFile"), str(m.get("title") or "")
+            art = {i.get("coverType"): i.get("remoteUrl") for i in m.get("images") or () if isinstance(i, dict)}
+            entry, own, waits = entries.get(tmdb) or {}, state.get(str(tmdb)) or {}, has_waiting(tmdb)
+            status, why = where(m, own, busy, downloads, job_failures.get(tmdb), url=url, has_waiting=waits)
+            search = last_search(own, entry, config, m, any_file=True, ladders=ladders)
             out.append(
                 {
                     "id": m.get("id"),
-                    "tmdbId": m["tmdbId"],
-                    "movieFileId": (m.get("movieFile") or {}).get("id") if m.get("hasFile") else None,
-                    "title": str(m.get("title") or ""),
+                    "tmdbId": tmdb,
+                    "movieFileId": file.get("id") if has_file and file else None,
+                    "title": title,
                     "year": m.get("year") or None,
                     "inCinemas": _release_date(m.get("inCinemas")),
                     "digitalRelease": _release_date(m.get("digitalRelease")),
@@ -1996,12 +2060,10 @@ def listing(
                     "fanart": art.get("fanart"),
                     "monitored": bool(m.get("monitored")),
                     "status": status,
-                    "file": _file_summary(m["movieFile"]) if m.get("hasFile") and m.get("movieFile") else None,
+                    "file": _file_summary(file) if has_file and file else None,
                     "why": said(why, key),
-                    "waiting": has_waiting
-                    if (not m.get("hasFile") or _active_replace(own, m, url) is not None)
-                    else False,
-                    "setup": setup_of(entry),
+                    "waiting": waits and (not has_file or _active_replace(own, m, url) is not None),
+                    "setup": setup_of(entry) if entry else {},
                     "search": {k: v for k, v in search.items() if k != "service_signatures"} if search else None,
                 }
             )

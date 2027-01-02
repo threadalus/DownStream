@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 from importlib.metadata import version as package_version
@@ -92,12 +93,13 @@ def test_every_downloader_shard_step_after_the_plan_obeys_it():
     ]
     never_on_a_downloader_shard = (
         "node == 'true'",
-        "ffmpeg != 'true'",
         "extra == 'auth'",
         "'web-runtime'",
         "'packaging'",
     )
     for step in steps[plan + 1 :]:
+        if step == {"name": "Wait for FFmpeg", "wait": "ffmpeg"}:  # GitHub allows no condition on a wait
+            continue
         condition = step.get("if", "")
         if not any(text in condition for text in never_on_a_downloader_shard):
             assert "steps.affected.outputs.downloader != 'false'" in condition, step.get("name")
@@ -720,3 +722,29 @@ def test_playwright_version_step_fails_before_writing_an_empty_version(tmp_path,
     result, written = _run_playwright_version_step(tmp_path, path=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     assert result.returncode != 0
     assert written == ""
+
+
+def test_ci_workflows_lint_and_format_scripts():
+    ci_workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    lint_steps = ci_workflow["jobs"]["lint-and-security"]["steps"]
+    parallel_steps = next(step["parallel"] for step in lint_steps if "parallel" in step)
+    ruff_run = next(step["run"] for step in parallel_steps if "ruff check" in step.get("run", ""))
+    factory_text = (ROOT / ".source/workflows/factory.ts").read_text(encoding="utf-8")
+
+    expected_check = "uv run ruff check conftest.py hatch_build.py downstream scripts tests tools"
+    expected_format = (
+        'uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream scripts tests tools'
+    )
+    for source_name, text in ((".github/workflows/ci.yml", ruff_run), (".source/workflows/factory.ts", factory_text)):
+        assert expected_check in text, f"{source_name} must include `scripts` in ruff check"
+        assert expected_format in text, f"{source_name} must include `scripts` in ruff format --check"
+
+
+def test_ci_and_source_install_the_same_checked_ffmpeg():
+    pinned = r'(https://github\.com/BtbN/FFmpeg-Builds/\S+)\n *echo "([0-9a-f]{64})  \S+" \| sha256sum -c -\n'
+    ci, source = (
+        re.findall(pinned, (ROOT / path).read_text(encoding="utf-8"))
+        for path in (".github/workflows/ci.yml", ".source/workflows/factory.ts")
+    )
+    assert len(ci) == 1
+    assert ci == source

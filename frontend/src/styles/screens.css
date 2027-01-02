@@ -88,7 +88,9 @@
   .eptop .titlebar { padding: var(--s1) 0 var(--s3); align-items: center; } .eplist .sec { margin-top: var(--s6); align-items: center; }
   /* wide: the selection bar, after the list for Tab, laid over the heading's row and stuck with it */
   @container app (min-width: 800px) {
-    .main:has(> .eptop) { display: grid; grid-template-columns: 1fr auto; align-content: start; } .main:has(> .eptop) > * { grid-column: 1 / -1; }
+    .main:has(> .eptop) { display: grid; grid-template-columns: 1fr auto; align-content: start; } 
+    /* Not .main:has(> .eptop) > *: with that one rule, adding any element to any screen restyles the whole app. .eptop comes first. */
+    .main > .eptop, .main > .eptop ~ * { grid-column: 1 / -1; }
     .main > .eptop { grid-row: 1; margin-bottom: 0; }  /* a grid keeps margins apart: the list's own top margin is the gap, as when they collapsed */
     .eptop ~ .selbar.material { position: sticky; bottom: var(--s4); z-index: 4; justify-content: space-between; flex-wrap: wrap; min-height: 62px;
       padding: 6px 8px 6px 22px; border-radius: 31px; background: var(--elevated); }
@@ -578,7 +580,7 @@
   /* Number rows share one unit column, as wide as its longest unit, so every field's edge lines up */
   .numin { display: flex; align-items: center; gap: var(--s2); } .numin .field { width: 96px; flex: none; text-align: end; }
   :is(.group, .step-f):has(> .cell > .numin) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
-  :is(.group, .step-f):has(> .cell > .numin) > * { grid-column: 1 / -1; }
+  :is(.group, .step-f) > * { grid-column: 1 / -1; }  /* does nothing outside that grid, and :has() here would restyle the whole app */
   :is(.group, .step-f) > .cell:has(> .numin) { grid-template-columns: subgrid; column-gap: var(--s2); }
   :is(.group, .step-f) > .cell > .numin { display: contents; } :is(.group, .step-f) > .cell > label { margin-inline-end: var(--s1); }
   .group.del { margin-top: var(--s6); }
@@ -654,7 +656,7 @@
   .numin .field { width: 96px; flex: none; text-align: end; }
   /* The number rows share one unit column, as wide as the longest unit, so the fields' edges line up */
   .group:has(> .cell > .numin) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
-  .group:has(> .cell > .numin) > * { grid-column: 1 / -1; }
+  .group > * { grid-column: 1 / -1; }  /* does nothing outside that grid, and :has() here would restyle the whole app */
   .group > .cell:has(> .numin) { grid-template-columns: subgrid; column-gap: var(--s2); }
   .group > .cell > .numin { display: contents; }
   .group > .cell > label { margin-inline-end: var(--s1); }

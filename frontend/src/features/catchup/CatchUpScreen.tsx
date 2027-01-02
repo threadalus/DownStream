@@ -1,11 +1,11 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { isSeriesSummary, parseRunsListPayload, type SeriesSummary } from '../../api/index';
-import { queryKeys } from '../../query/index';
+import { queryKeys, unlessAskedAhead } from '../../query/index';
 import { invalidateMissing, useDownloadMutation } from '../downloads/downloadMutations';
 import { useProfileReview } from '../downloads/useProfileReview';
 import { BulkReview, BulkTabs } from '../../ui/journeys/BulkReview';
 import { Button } from '../../ui/journeys/Board';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import {
   EmptyState,
@@ -55,6 +55,133 @@ const DAYS: readonly (readonly [string, string])[] = [
   ['90', 'Last 90 Days'],
 ];
 
+/** Cards that fit the first screen. Their art is drawn with it, and the rest loads as it comes near. */
+const EAGER_CARDS = 6;
+
+interface SeriesCardProps {
+  readonly episodes: readonly MissingEpisode[];
+  readonly series: SeriesSummary | undefined;
+  readonly eager: boolean;
+  readonly open: boolean;
+  readonly allChecked: boolean;
+  /** Only an open card shows its ticks, so a closed one isn't drawn again for them. */
+  readonly checked: ReadonlySet<number> | null;
+  readonly onExpand: (tvdbId: number) => void;
+  readonly onCheck: (episodes: readonly MissingEpisode[], on: boolean) => void;
+}
+
+const SeriesCard = memo(function SeriesCard({
+  episodes,
+  series: s,
+  eager,
+  open,
+  allChecked,
+  checked,
+  onExpand,
+  onCheck,
+}: SeriesCardProps) {
+  const first = episodes[0];
+  if (!first) {
+    return null;
+  }
+  const { tvdbId, series: title } = first;
+  const art = Boolean(s?.fanart);
+  const loading = eager ? 'eager' : 'lazy';
+  return (
+    <section
+      className="scard"
+      aria-labelledby={`sc-${String(tvdbId)}`}
+      data-tvdb={String(tvdbId)}
+    >
+      <div className={`${art ? 'stage' : 'noart'} sc-h`}>
+        {art ? (
+          <>
+            <div className="amb" aria-hidden="true">
+              <SafeImage src={s?.fanart} alt="" loading={loading} />
+            </div>
+            <div className="sc-art">
+              <SafeImage src={s?.fanart} alt="" loading={loading} />
+            </div>
+          </>
+        ) : null}
+        <div className="sc-in">
+          {!art ? (
+            <span className="sc-ph" aria-hidden="true">
+              <Icon name="series" />
+            </span>
+          ) : null}
+          <div className="sc-name">
+            <h2 className="sc-t" id={`sc-${String(tvdbId)}`}>
+              {art && s?.clearlogo ? (
+                <SafeImage src={s.clearlogo} alt={title} loading={loading} />
+              ) : (
+                <span className="tt">{title}</span>
+              )}
+            </h2>
+            <div className="sc-n">{plural(episodes.length, 'Episode')}</div>
+          </div>
+          <div className="sc-acts">
+            <button
+              className="btn sm"
+              type="button"
+              data-expand={String(tvdbId)}
+              aria-expanded={open}
+              aria-controls={`cu-${String(tvdbId)}`}
+              onClick={() => {
+                onExpand(tvdbId);
+              }}
+            >
+              <span className="swap lbl">
+                <span className={open ? '' : 'on'}>Episodes</span>
+                <span className={open ? 'on' : ''}>Hide</span>
+              </span>
+              <Icon name="chev" className="chev" />
+            </button>
+            {episodes.length > 1 ? (
+              <button
+                className="btn sm"
+                type="button"
+                data-all={title}
+                aria-label={`${allChecked ? 'Deselect' : 'Select'} All of ${title}`}
+                onClick={() => {
+                  onCheck(episodes, !allChecked);
+                }}
+              >
+                {allChecked ? 'Deselect All' : 'Select All'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+      <div className="sc-rows" id={`cu-${String(tvdbId)}`} hidden={!open}>
+        {open ? episodes.map((ep) => (
+          <label className="cell lead pickrow" key={ep.episodeId}>
+            <input
+              className="tick"
+              type="checkbox"
+              value={String(ep.episodeId)}
+              checked={checked?.has(ep.episodeId) ?? false}
+              onChange={(e) => {
+                onCheck([ep], e.target.checked);
+              }}
+            />
+            <div>
+              <div className="t">
+                <span className="sr">{title} </span>
+                {ep.title || 'TBA'}
+              </div>
+              <div className="s">
+                {ep.sxxeyy} · Aired {day(ep.aired)}
+              </div>
+            </div>
+            <span />
+          </label>
+        )) : null}
+      </div>
+    </section>
+  );
+});
+
 export function CatchUpScreen() {
   const runtime = useAppRuntime();
   const { reviewDownload, reviewPending, confirmReview, cancelReview } = useProfileReview(runtime);
@@ -71,7 +198,6 @@ export function CatchUpScreen() {
   const [result, setResult] = useState('');
 
   const mountedRef = useRef(true);
-  const isMounted = () => mountedRef.current;
   const askedRef = useRef(0);
   const endedRef = useRef(0);
   const goingRef = useRef<Set<number>>(new Set());
@@ -104,9 +230,10 @@ export function CatchUpScreen() {
     },
     refetchInterval: ({ state }) => {
       if (downloading || state.fetchStatus !== 'idle' || state.error || !state.data?.incomplete) return false;
-      return askedRef.current === 1 ? 1000 : 30_000;
+      return askedRef.current <= 1 ? 1000 : 30_000;
     },
     refetchIntervalInBackground: true,
+    refetchOnMount: unlessAskedAhead(runtime.queryClient),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
@@ -143,8 +270,12 @@ export function CatchUpScreen() {
 
   const reloadAfterRun = useCallback(() => {
     endedRef.current += 1;
+    // Still the first read, sent as the page was opened: it knows nothing of this run, so it can't be joined.
+    if (askedRef.current === 0) {
+      void runtime.queryClient.cancelQueries({ queryKey: queryKeys.missing });
+    }
     void refetch({ cancelRefetch: false });
-  }, [refetch]);
+  }, [refetch, runtime]);
 
   const batches = [...new Set(sent.values())].filter((b): b is string => Boolean(b));
   // Give the live stream two seconds to report a job before consulting history.
@@ -248,6 +379,28 @@ export function CatchUpScreen() {
     return changed ? pruned : selected;
   }, [offered, selected]);
 
+  const latestSelected = useRef(effectiveSelected);
+  useLayoutEffect(() => {
+    latestSelected.current = effectiveSelected;
+  }, [effectiveSelected]);
+  const checkEpisodes = useCallback((episodes: readonly MissingEpisode[], on: boolean) => {
+    const next = new Set(latestSelected.current);
+    for (const { episodeId } of episodes) {
+      if (on) next.add(episodeId);
+      else next.delete(episodeId);
+    }
+    latestSelected.current = next;
+    setSelected(next);
+    if (episodes.length > 1) say(`${String(next.size)} selected`);
+  }, []);
+  const toggleExpanded = useCallback((tvdbId: number) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(tvdbId)) next.add(tvdbId);
+      return next;
+    });
+  }, []);
+
   const groupedSeries = useMemo(() => {
     const map = new Map<number, MissingEpisode[]>();
     for (const ep of offered ?? []) {
@@ -277,18 +430,16 @@ export function CatchUpScreen() {
     let no = '';
     let invalidCount = 0;
 
+    // Leaving the screen doesn't cancel a confirmed download. Only the updates to the screen stop.
     try {
       const mine = ++askedRef.current;
       await runtime.queryClient.cancelQueries({ queryKey, exact: true });
-      if (!isMounted()) return;
       const current = await verify.mutateAsync();
-      if (!isMounted()) return;
       const missing = new Set(current.items.map((item) => item.episodeId));
       const selectedIds = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
       const checked = selectedIds.length
         ? await check.mutateAsync(selectedIds)
         : { episodeIds: [] };
-      if (!isMounted()) return;
       const valid = checked.episodeIds;
       invalidCount = episodeIds.length - valid.length;
       if (mine === askedRef.current) {
@@ -300,7 +451,6 @@ export function CatchUpScreen() {
       const body: DownloadPreviewBody = { episodeIds: valid };
       const groups = !valid.length ? [] : hasProfileLadder ? await reviewDownload(body) : [body];
       for (const group of groups) {
-        if (!mountedRef.current) return;
         if (group.episodeIds.some((id) => ran.has(Number(id)) || sentRef.current.has(Number(id)))) {
           throw new Error('The selection changed. Review the missing episodes again.');
         }
@@ -483,139 +633,21 @@ export function CatchUpScreen() {
           </>
         ) : offered.length > 0 ? (
           <div className="scards">
-            {groupedSeries.map((eps) => {
-              const first = eps[0];
-              if (!first) {
-                return null;
-              }
-              const { tvdbId, series: title } = first;
-              const s = seriesByTvdb.get(tvdbId);
-              const art = Boolean(s?.fanart);
-              const allChecked = eps.every((e) => effectiveSelected.has(e.episodeId));
-              const isOpen = expanded.has(tvdbId);
-              const backdrop = s?.fanart || s?.poster || null;
+            {groupedSeries.map((eps, index) => {
+              const tvdbId = eps[0]?.tvdbId ?? 0;
+              const open = expanded.has(tvdbId);
               return (
-                <section
-                  className="scard"
-                  aria-labelledby={`sc-${String(tvdbId)}`}
-                  data-tvdb={String(tvdbId)}
+                <SeriesCard
                   key={tvdbId}
-                >
-                  <div className={`${art ? 'stage' : 'noart'} sc-h`}>
-                    {art ? (
-                      <>
-                        {backdrop ? (
-                          <div className="amb" aria-hidden="true">
-                            <SafeImage src={backdrop} alt="" />
-                          </div>
-                        ) : null}
-                        <div className="sc-art">
-                          <SafeImage src={s?.fanart} alt="" />
-                        </div>
-                      </>
-                    ) : null}
-                    <div className="sc-in">
-                      {!art ? (
-                        <span className="sc-ph" aria-hidden="true">
-                          <Icon name="series" />
-                        </span>
-                      ) : null}
-                      <div className="sc-name">
-                        <h2 className="sc-t" id={`sc-${String(tvdbId)}`}>
-                          {art && s?.clearlogo ? (
-                            <SafeImage src={s.clearlogo} alt={title} />
-                          ) : (
-                            <span className="tt">{title}</span>
-                          )}
-                        </h2>
-                        <div className="sc-n">{plural(eps.length, 'Episode')}</div>
-                      </div>
-                      <div className="sc-acts">
-                        <button
-                          className="btn sm"
-                          type="button"
-                          data-expand={String(tvdbId)}
-                          aria-expanded={isOpen}
-                          aria-controls={`cu-${String(tvdbId)}`}
-                          onClick={() => {
-                            setExpanded((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(tvdbId)) {
-                                next.delete(tvdbId);
-                              } else {
-                                next.add(tvdbId);
-                              }
-                              return next;
-                            });
-                          }}
-                        >
-                          <span className="swap lbl">
-                            <span className={isOpen ? '' : 'on'}>Episodes</span>
-                            <span className={isOpen ? 'on' : ''}>Hide</span>
-                          </span>
-                          <Icon name="chev" className="chev" />
-                        </button>
-                        {eps.length > 1 ? (
-                          <button
-                            className="btn sm"
-                            type="button"
-                            data-all={title}
-                            aria-label={`${allChecked ? 'Deselect' : 'Select'} All of ${title}`}
-                            onClick={() => {
-                              const next = new Set(effectiveSelected);
-                              const turnOn = !allChecked;
-                              for (const ep of eps) {
-                                if (turnOn) {
-                                  next.add(ep.episodeId);
-                                } else {
-                                  next.delete(ep.episodeId);
-                                }
-                              }
-                              setSelected(next);
-                              say(`${String(next.size)} selected`);
-                            }}
-                          >
-                            {allChecked ? 'Deselect All' : 'Select All'}
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="sc-rows" id={`cu-${String(tvdbId)}`} hidden={!isOpen}>
-                    {eps.map((ep) => (
-                      <label className="cell lead pickrow" key={ep.episodeId}>
-                        <input
-                          className="tick"
-                          type="checkbox"
-                          value={String(ep.episodeId)}
-                          checked={effectiveSelected.has(ep.episodeId)}
-                          onChange={(e) => {
-                            const on = e.target.checked;
-                            setSelected((prev) => {
-                              const next = new Set(prev);
-                              if (on) {
-                                next.add(ep.episodeId);
-                              } else {
-                                next.delete(ep.episodeId);
-                              }
-                              return next;
-                            });
-                          }}
-                        />
-                        <div>
-                          <div className="t">
-                            <span className="sr">{title} </span>
-                            {ep.title || 'TBA'}
-                          </div>
-                          <div className="s">
-                            {ep.sxxeyy} · Aired {day(ep.aired)}
-                          </div>
-                        </div>
-                        <span />
-                      </label>
-                    ))}
-                  </div>
-                </section>
+                  episodes={eps}
+                  series={seriesByTvdb.get(tvdbId)}
+                  eager={index < EAGER_CARDS}
+                  open={open}
+                  allChecked={eps.every((e) => effectiveSelected.has(e.episodeId))}
+                  checked={open ? effectiveSelected : null}
+                  onExpand={toggleExpanded}
+                  onCheck={checkEpisodes}
+                />
               );
             })}
           </div>

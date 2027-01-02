@@ -47,8 +47,8 @@ export default defineWorkflow('factory', {
       { name: 'Frontend checks', run: `${path}pnpm --dir frontend run check` },
       {
         name: 'Python checks',
-        run: `${path}uv run ruff check conftest.py hatch_build.py downstream tests tools
-uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
+        run: `${path}uv run ruff check conftest.py hatch_build.py downstream scripts tests tools
+uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream scripts tests tools
 uv run python tools/ci/check_zero_residue.py
 uv run mypy downstream/downloader downstream/web downstream/services
 uv run bandit -q -c pyproject.toml -r conftest.py hatch_build.py downstream tools --exclude '*/tests/*' --severity-level medium --confidence-level medium`,

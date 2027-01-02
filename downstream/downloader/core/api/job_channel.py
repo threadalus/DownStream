@@ -178,7 +178,7 @@ class ProgressFile:
                 if apply_progress(state, update):
                     write_json(self.path, vars(state))
                     self.state = state
-        except Exception as e:  # noqa: BLE001 - a progress write must never fail the download
+        except Exception as e:  # a progress write must never fail the download
             log.error(f"Failed to write progress update: {e}")
 
     def discard(self) -> None:

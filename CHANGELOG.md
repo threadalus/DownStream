@@ -6,6 +6,47 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.23] - 2027-01-02
+
+### Fixed
+
+- Fixed the downloader picking the wrong key ID when an MP4 held an old copy of its encryption details in padding. (#1164)
+
+## [2.6.22] - 2027-01-02
+
+### Changed
+
+- Made scrolling Movies and TV Shows smoother in large libraries. (#1161)
+- Made going back to a place far down Movies or TV Shows much faster. (#1161)
+- Opened Quality and Catch-Up faster. (#1161)
+- Kept the app responsive while downloads report progress and while typing in search. (#1161)
+
+## [2.6.21] - 2027-01-02
+
+### Changed
+
+- Catch Up, the Schedule, Upgrades, Stats, Movies and Activity load faster, most of all with a large library or a long history. (#1160)
+- Keeping several tabs open no longer multiplies the work the server does for live downloads. (#1160)
+- DownStream no longer rewrites the whole Sonarr calendar to disk when nothing in it changed. (#1160)
+
+## [2.6.20] - 2027-01-02
+
+### Changed
+
+- Sped up fragmented MP4 and HLS downloads by parsing `tenc`/PIFF KIDs in memory, buffering multi-part writes, streaming CBCS and HLS AES/SAMPLE-AES decryption in parallel, running rolling merges off the download loop, and parallelizing multi-span HLS remuxes. (#1159)
+- Reduced CPU and disk overhead during segment validation, gzip checks, non-resumable segment setup, and processing-slot locking. (#1159)
+
+### Fixed
+
+- Enabled mid-download segment hedging in fixed-worker mode so stalled segments are hedged and cancelled instead of waiting out the full read timeout. (#1159)
+- Added `-seekable 0` to `ffprobe` calls in video bitstream-filter detection and hybrid active-area detection so large fragmented MP4 files are not scanned end to end. (#1159)
+
+## [2.6.19] - 2027-01-02
+
+### Fixed
+
+- Catch Up downloads were lost if you left the page right after pressing Queue. They now carry on in the background. (#1158)
+
 ## [2.6.18] - 2026-12-30
 
 ### Fixed
