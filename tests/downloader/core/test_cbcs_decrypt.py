@@ -173,3 +173,63 @@ def test_decrypt_file_handles_pattern_subsamples_and_sample_decrypter(tmp_path: 
             if btype == b"mdat"
         )
     assert cb_mdat == sample_plain
+
+
+def test_decrypt_file_full_range_multiple_subsample_pairs(tmp_path: Path) -> None:
+    """crypt_block=0 with multiple subsample pairs resets the IV independently per subsample."""
+    key = bytes(range(64, 80))
+    iv = bytes(range(80, 96))
+    tenc = full(b"tenc", b"\x00\x00\x01\x00" + A.bytes + b"\x10" + iv, version=1)
+    schm = full(b"schm", b"cbcs" + struct.pack(">I", 0x10000))
+    entry = box(b"enca", bytes(28), box(b"sinf", box(b"frma", b"mp4a"), schm, box(b"schi", tenc)))
+    head = movie(entry)
+
+    # Two subsample pairs: (clear=5, protected=37) + (clear=7, protected=35).
+    # Each protected range has 32 encrypted bytes (2 blocks) + partial clear tail, with IV reset per subsample.
+    clear1 = b"HDR01"
+    prot1_blocks = bytes((i * 11 + 3) % 256 for i in range(32))
+    prot1_tail = b"tail1"
+    clear2 = b"HEADER2"
+    prot2_blocks = bytes((i * 19 + 5) % 256 for i in range(32))
+    prot2_tail = b"end"
+
+    plain = clear1 + prot1_blocks + prot1_tail + clear2 + prot2_blocks + prot2_tail
+    cipher = (
+        clear1
+        + _encrypt_cbc(key, iv, prot1_blocks)
+        + prot1_tail
+        + clear2
+        + _encrypt_cbc(key, iv, prot2_blocks)
+        + prot2_tail
+    )
+
+    tfhd = full(b"tfhd", struct.pack(">II", 1, 1), flags=0x020002)
+    senc = full(
+        b"senc",
+        struct.pack(
+            ">IHHIHI",
+            1,
+            2,
+            len(clear1),
+            len(prot1_blocks) + len(prot1_tail),
+            len(clear2),
+            len(prot2_blocks) + len(prot2_tail),
+        ),
+        flags=0x2,
+    )
+    trun_stub = full(b"trun", struct.pack(">IiI", 1, 0, len(cipher)), flags=0x000201)
+    moof_stub = box(b"moof", box(b"mfhd", bytes(8)), box(b"traf", tfhd, trun_stub, senc))
+    trun = full(b"trun", struct.pack(">IiI", 1, len(moof_stub) + 8, len(cipher)), flags=0x000201)
+    moof = box(b"moof", box(b"mfhd", bytes(8)), box(b"traf", tfhd, trun, senc))
+
+    path = tmp_path / "full_range_subsamples.mp4"
+    path.write_bytes(head + moof + box(b"mdat", cipher))
+    cbcs.decrypt_file(path, lambda _track, _entry: key)
+
+    with path.open("rb") as fh:
+        mdat = next(
+            (fh.seek(start + hdr) and False) or fh.read(size - hdr)
+            for btype, hdr, start, size in cbcs._top_level(fh)
+            if btype == b"mdat"
+        )
+    assert mdat == plain

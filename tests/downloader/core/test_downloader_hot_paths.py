@@ -386,3 +386,81 @@ def test_fetch_segments_skips_inflate_gzip_for_fresh_non_gzip_requests(
         srv.shutdown()
 
     assert inflated == [], f"inflate_gzip should not open fresh non-gzip segments: {inflated}"
+
+
+def test_hls_parallel_stream_decrypt_failure_removes_merged_and_keeps_sources(tmp_path: Path) -> None:
+    """If parallel streaming HLS decrypt fails mid-span, remove merged_path and keep all source segments."""
+    from downstream.downloader.core.drm.sample_aes import SampleAES
+    from downstream.downloader.core.manifests import hls as hls_mod
+    from downstream.downloader.core.tracks import DownloadContext
+
+    key = bytes(range(16))
+    iv = bytes(range(16, 32))
+    # Build 3 segments: segments 0 and 2 are valid null TS packets; segment 1 is invalid so SampleAES raises.
+    valid_ts = b"\x47\x1f\xff\x10" + b"\xff" * 184
+    bad_seg = b"not-mpeg-ts-or-audio"
+
+    playlist_bytes = (
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:3\n"
+        "#EXT-X-TARGETDURATION:4\n"
+        '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x' + iv.hex() + "\n"
+        "#EXTINF:4.0,\nseg0.ts\n"
+        "#EXTINF:4.0,\nseg1.ts\n"
+        "#EXTINF:4.0,\nseg2.ts\n"
+        "#EXT-X-ENDLIST\n"
+    ).encode()
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            payload = {
+                "/media.m3u8": playlist_bytes,
+                "/key.bin": key,
+                "/seg0.ts": valid_ts,
+                "/seg1.ts": bad_seg,
+                "/seg2.ts": valid_ts,
+            }.get(self.path)
+            if payload is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    host, port = srv.server_address
+    base = f"http://{host}:{port}/"
+
+    save_path = tmp_path / "Video.ts"
+    save_dir = tmp_path / "Video.ts_segments"
+    track = Video(url=f"{base}media.m3u8", language="en", descriptor=Video.Descriptor.HLS)
+    # Sanity check that SampleAES qualifies for the parallel stream-decrypt path.
+    assert hls_mod._can_stream_decrypt(SampleAES(key, iv))
+
+    try:
+        with pytest.raises(ValueError, match="SAMPLE-AES"):
+            hls_mod.HLS.download_track(
+                track=track,
+                ctx=DownloadContext(
+                    save_path=save_path,
+                    save_dir=save_dir,
+                    progress=lambda **_: None,
+                    session=rq.Session(),
+                    max_workers=2,
+                ),
+            )
+    finally:
+        srv.shutdown()
+
+    segment_save_dir = save_dir / "segments"
+    merged = segment_save_dir / "0-2.ts"
+    assert not merged.exists(), "truncated merged_path survived decrypt failure"
+    assert (segment_save_dir / "0.ts").read_bytes() == valid_ts
+    assert (segment_save_dir / "1.ts").read_bytes() == bad_seg
+    assert (segment_save_dir / "2.ts").read_bytes() == valid_ts

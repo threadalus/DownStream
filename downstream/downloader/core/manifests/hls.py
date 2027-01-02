@@ -1011,33 +1011,36 @@ class HLS:
                         return plain
 
                     workers = min(len(jobs), os.cpu_count() or 4, config.decryption_concurrency or 8)
-                    with open(merged_path, "wb", buffering=1_048_576) as out_f:
-                        if map_data and map_data[1]:
-                            out_f.write(map_data[1])
-                        if workers <= 1:
-                            for job in jobs:
-                                out_f.write(_decrypt_one(job))
-                                job[0].unlink()
-                        else:
-                            window = workers * 2
-                            inflight: deque[tuple[Path, Future[bytes]]] = deque()
-                            with ThreadPoolExecutor(max_workers=workers) as pool:
-                                job_iter = iter(jobs)
-                                for _ in range(min(window, len(jobs))):
-                                    j = next(job_iter)
-                                    inflight.append((j[0], pool.submit(_decrypt_one, j)))
-                                try:
-                                    while inflight:
-                                        src_file, fut = inflight.popleft()
-                                        plain = fut.result()
-                                        if (nxt := next(job_iter, None)) is not None:
-                                            inflight.append((nxt[0], pool.submit(_decrypt_one, nxt)))
-                                        out_f.write(plain)
-                                        src_file.unlink()
-                                except BaseException:
-                                    for _, pending_fut in inflight:
-                                        pending_fut.cancel()
-                                    raise
+                    try:
+                        with open(merged_path, "wb", buffering=1_048_576) as out_f:
+                            if map_data and map_data[1]:
+                                out_f.write(map_data[1])
+                            if workers <= 1:
+                                for job in jobs:
+                                    out_f.write(_decrypt_one(job))
+                            else:
+                                window = workers * 2
+                                inflight: deque[Future[bytes]] = deque()
+                                with ThreadPoolExecutor(max_workers=workers) as pool:
+                                    job_iter = iter(jobs)
+                                    for _ in range(min(window, len(jobs))):
+                                        inflight.append(pool.submit(_decrypt_one, next(job_iter)))
+                                    try:
+                                        while inflight:
+                                            plain = inflight.popleft().result()
+                                            if (nxt := next(job_iter, None)) is not None:
+                                                inflight.append(pool.submit(_decrypt_one, nxt))
+                                            out_f.write(plain)
+                                    except BaseException:
+                                        for pending_fut in inflight:
+                                            pending_fut.cancel()
+                                        raise
+                    except BaseException:
+                        with suppress(OSError):
+                            merged_path.unlink(missing_ok=True)
+                        raise
+                    for file in files:
+                        file.unlink()
                 else:
                     for file in files:
                         if seq_iv and isinstance(drm, ClearKey) and file.stem.isdigit():
