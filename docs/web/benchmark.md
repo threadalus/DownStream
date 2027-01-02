@@ -102,7 +102,7 @@ Asking `/api/busy` isn't enough. `tests/web/test_benchmark_live.py` runs the rea
 | A sign-in prompt while the connection to Downloader is down | Reports the setup as `unavailable` and keeps the session for the next poll. |
 | A leftover sign-in session | Closes the session, rewrites `authentication-sessions.json` and replies as an idle server does. |
 
-`check()` in `tools/ci/benchmark_live.py` holds the rule. It sends no activity request until reads that change nothing have shown all four of these:
+Live measurement needs reads that change nothing to show all four of these:
 
 | Evidence | What a released build offers |
 | --- | --- |
@@ -111,6 +111,6 @@ Asking `/api/busy` isn't enough. `tests/web/test_benchmark_live.py` runs the rea
 | Every lookup behind the activity reply works | The reply identifies failed lookups, but the files and database can't prove in advance that the lookups will succeed. |
 | No work starts between two idle replies | Nothing complete. The database counts changes to saved downloads, but a remote approval that comes and goes leaves no record. |
 
-Access to the data folder therefore isn't enough either. If a later build offers all four, `check()` still refuses a sample when a reply is incomplete, work is running or waiting, or the evidence changed before the last reply. Two matching idle replies alone prove nothing about the time between them.
+Access to the data folder therefore isn't enough either. If a later build offers all four, a sample is still refused when a reply is incomplete, work is running or waiting, or the evidence changed before the last reply. Two matching idle replies alone prove nothing about the time between them.
 
 Keep all raw samples, cookies, traces and snapshots private. Share aggregate observations only.
