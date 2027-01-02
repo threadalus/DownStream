@@ -280,7 +280,7 @@ dialog[open]::backdrop { background: var(--scrim); }
   .wordmark { background: CanvasText; }
   nav [aria-current] > span, [aria-pressed="true"], [aria-selected="true"], .seg label:has(:checked) { text-decoration: underline; }
   .switch::after { outline: 1px solid ButtonText; }
-  progress.bar, progress.line { appearance: auto; -webkit-appearance: auto; }
+  progress.bar { appearance: auto; -webkit-appearance: auto; }
 }
 
 @container app (min-width: 701px) {

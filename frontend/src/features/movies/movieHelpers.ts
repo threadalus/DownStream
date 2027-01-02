@@ -131,25 +131,6 @@ export function endedMarker(queue: string): number {
   return Number(parts[1] || 0);
 }
 
-export function movieRunIds(
-  cards: ReadonlyArray<{ id: string; tvdbId?: unknown; episodeId?: unknown; childId?: unknown }>,
-  tmdb = '',
-): string {
-  return cards
-    .filter(
-      (c) =>
-        c.tvdbId == null &&
-        c.episodeId == null &&
-        (!tmdb ||
-          !c.childId ||
-          c.childId === `tmdb-${tmdb}` ||
-          (typeof c.childId === 'string' && c.childId.endsWith(`:tmdb-${tmdb}`))),
-    )
-    .map((c) => c.id)
-    .sort()
-    .join(',');
-}
-
 export function spokenLine(label: string, codes: readonly string[] | undefined): string {
   if (!codes?.length) {
     return '';

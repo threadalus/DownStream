@@ -1136,12 +1136,10 @@ export interface ServiceOfferItem {
   readonly displayTag?: string;
   readonly serviceName?: string;
   readonly facts?: readonly string[];
-  readonly secondaryLine?: string | null;
   readonly extraContent?: ReactNode;
   readonly errorText?: string | null;
   readonly needsSignIn?: boolean;
   readonly signInHref?: string;
-  readonly onSignIn?: () => void;
   readonly actionKind?: ServiceOfferActionKind;
   readonly actionLabel?: string;
   readonly actionDisabled?: boolean;
@@ -1251,10 +1249,6 @@ export function ServiceOfferRow({
   const label = item.actionLabel ?? offerActionLabel(kind);
 
   const handleSignIn = () => {
-    if (item.onSignIn) {
-      item.onSignIn();
-      return;
-    }
     const targetHref = item.signInHref ?? buildSignInHref(item.tag);
     if (typeof window !== 'undefined') {
       window.location.hash = targetHref.startsWith('#') ? targetHref.slice(1) : targetHref;
@@ -1274,14 +1268,9 @@ export function ServiceOfferRow({
           <small className="opt24-facts">
             {factsLine || 'Sign in to check availability'}
           </small>
-        ) : (
-          <>
-            {factsLine ? <small className="opt24-facts">{factsLine}</small> : null}
-            {item.secondaryLine ? (
-              <small className="opt24-secondary">{item.secondaryLine}</small>
-            ) : null}
-          </>
-        )}
+        ) : factsLine ? (
+          <small className="opt24-facts">{factsLine}</small>
+        ) : null}
         {item.errorText ? <small className="opt24-error">{item.errorText}</small> : null}
         {item.extraContent ? <div className="opt24-extra">{item.extraContent}</div> : null}
       </div>
@@ -1323,7 +1312,6 @@ export interface ServiceOfferListProps {
   readonly items: readonly ServiceOfferItem[];
   readonly variant?: ServiceOfferVariant;
   readonly resolveServiceName?: ServiceNameResolver;
-  readonly emptyMessage?: string;
 }
 
 export function ServiceOfferList({
@@ -1331,10 +1319,9 @@ export function ServiceOfferList({
   items,
   variant = 'cards',
   resolveServiceName = identityServiceName,
-  emptyMessage,
 }: ServiceOfferListProps) {
   if (!items.length) {
-    return emptyMessage ? <p className="opt24-empty">{emptyMessage}</p> : null;
+    return null;
   }
   return (
     <div

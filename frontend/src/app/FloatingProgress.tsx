@@ -1,5 +1,5 @@
 import { useRouter } from '@tanstack/react-router';
-import { useEffect, useLayoutEffect, useRef, type MouseEvent } from 'react';
+import { useLayoutEffect, useRef, type MouseEvent } from 'react';
 import type { LiveRunCard } from '../api/index';
 import { Icon } from '../ui/index';
 import {
@@ -98,14 +98,6 @@ export function FloatingProgress() {
       root.style.setProperty('--floating-clearance', '32px');
     };
   }, [visible]);
-
-  useEffect(() => {
-    return () => {
-      if (typeof document !== 'undefined') {
-        document.documentElement.style.setProperty('--floating-clearance', '32px');
-      }
-    };
-  }, []);
 
   if (!visible) {
     return null;
