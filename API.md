@@ -10,7 +10,7 @@ The downloader has its own REST API, described in [docs/downloader/dev/rest-api]
 
 ## The key
 
-Create it in **Settings › General › Account & Backups › API key**. It is shown once: copy it then. DownStream keeps
+Create it in **Settings › Personal › Account**. It is shown once: copy it then. DownStream keeps
 only its hash, so a lost key is replaced, never read back. Replacing it stops the old one at once;
 changing the password doesn't.
 

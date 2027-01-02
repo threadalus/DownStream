@@ -52,7 +52,7 @@ Health check. It reports the running version and commit and a best-effort update
     }
     ```
 
-`code_hash` fingerprints the framework source the server operates, so it names the code itself rather than the release. It is the same value for a git checkout and for an installed package built from that checkout. It changes when you edit anything under `downstream/downloader/core`, `downstream/downloader/commands`, `downstream/utils`, or `downstream/vaults`. Service modules are not included. downstream sets the value to `null` only when it cannot read the source files.
+`code_hash` fingerprints the framework source the server operates, so it names the code itself rather than the release. It is the same value for a git checkout and for an installed package built from that checkout. It changes when you edit anything under `downstream/downloader/core`, `downstream/downloader/commands`, or `downstream/downloader/vaults`. Service modules are not included. downstream sets the value to `null` only when it cannot read the source files.
 
 `draining` is `true` while the server refuses new remote sessions and jobs before a restart.
 
