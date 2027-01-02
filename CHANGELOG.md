@@ -6,6 +6,14 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.26] - 2027-01-03
+
+### Fixed
+
+- Saving Settings no longer failed with "changed elsewhere" when another tab or device had changed a different setting. (#1176)
+- Connections no longer said the Cache Folder changed elsewhere after you saved it with a trailing slash. (#1176)
+- Mark all read and Clear completed now say what went wrong when DownStream can't read the inbox, and the message goes away once the inbox loads again. (#1177)
+
 ## [2.6.25] - 2027-01-03
 
 ### Fixed
