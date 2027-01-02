@@ -26,6 +26,7 @@ export {
   countsQueryOptions,
   inboxQueryOptions,
   leftoversQueryOptions,
+  missingQueryOptions,
   moviesQueryOptions,
   queryKeys,
   runsListQueryOptions,
@@ -37,6 +38,8 @@ export {
   sessionQueryOptions,
   stateQueryOptions,
   uiConfigQueryOptions,
+  upgradeGroupsQueryOptions,
+  upgradesQueryOptions,
   type InboxPayload,
   type LeftoversPayload,
   type MoviesPayload,
@@ -47,6 +50,7 @@ export {
   type ServiceStatusPayload,
   type StatePayload,
   type UiConfigPayload,
+  type UpgradeGroupsPayload,
 } from './keys';
 
 export {

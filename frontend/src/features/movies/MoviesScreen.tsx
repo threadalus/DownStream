@@ -7,14 +7,11 @@ import { moviesQueryOptions, queryKeys } from '../../query/index';
 import {
   EmptyState,
   FailedScreen,
-  Icon,
-  ServiceLogos,
   Skeleton,
   day,
   displayServiceName,
   displayServiceTag,
   plural,
-  posterHue,
   qualityName,
   resolutionOf,
   say,
@@ -23,14 +20,13 @@ import {
   BatchReviewDialog,
   LibraryContextMenu,
   LibraryHeader,
-  LibraryPoster,
+  LibraryItem,
   LibraryToolbar,
   MOVIES_STORAGE_KEY,
   MOVIE_STATUS_OPTIONS,
   QuickPickerDialog,
   SortFilterDialog,
   buildActiveFilterChips,
-  filterAndSortLibrary,
   parseReleaseTimestamp,
   parseReleaseYear,
   sortServiceTagsAlphabetically,
@@ -236,7 +232,8 @@ function MoviesShelfView() {
     storageKey: MOVIES_STORAGE_KEY,
     validStatuses: VALID_MOVIE_STATUSES,
     ready: movies !== null,
-    itemCount: records.length,
+    records,
+    serviceOptions,
     rootRef,
     listRef,
     searchInputRef,
@@ -245,32 +242,7 @@ function MoviesShelfView() {
     onOpenQuickPicker: openPickerByKey,
   });
 
-  const effectiveService = useMemo(
-    () =>
-      controller.service && serviceOptions.some((o) => o.value === controller.service)
-        ? controller.service
-        : '',
-    [controller.service, serviceOptions],
-  );
-
-  const criteria = useMemo(
-    () => ({
-      q: controller.query,
-      service: effectiveService,
-      status: controller.status,
-      dateBucket: controller.dateBucket,
-      sort: controller.sort,
-    }),
-    [controller.query, effectiveService, controller.status, controller.dateBucket, controller.sort],
-  );
-
-  const visibleRecords = useMemo(
-    () => filterAndSortLibrary(records, criteria),
-    [records, criteria],
-  );
-
-  const renderedRecords = visibleRecords.slice(0, controller.renderLimit);
-  const lastKey = renderedRecords.length < visibleRecords.length ? renderedRecords.at(-1)?.key : null;
+  const { criteria, visibleRecords } = controller;
 
   const activeChips = useMemo(
     () =>
@@ -374,6 +346,14 @@ function MoviesShelfView() {
   }, [pickerTmdb, recordByKey]);
 
   const showSelectionControls = controller.selecting || controller.selectedIds.size > 0;
+  const { handleOpenTitleAnchor } = controller;
+  const openFromShelf = useCallback(
+    (key: string) => {
+      handleOpenTitleAnchor(key);
+      openDetailsByKey(key);
+    },
+    [handleOpenTitleAnchor, openDetailsByKey],
+  );
 
   if (payload && !payload.radarr) {
     return <NoRadarrView hasRadarr={hasRadarr} />;
@@ -394,6 +374,34 @@ function MoviesShelfView() {
   }
 
   const trimmedQuery = controller.query.trim();
+
+  const items = controller.drawnRecords.map((rec, index, all) => (
+    <LibraryItem
+      key={rec.key}
+      kind="movies"
+      view={controller.view}
+      itemKey={rec.key}
+      title={rec.title}
+      poster={rec.movie.poster}
+      eager={controller.isEager(index)}
+      dateLabel={rec.dateLabel}
+      tileLine={rec.dateLabel !== '—' ? rec.dateLabel : ''}
+      tileNote=""
+      rowLine={rec.movie.year ? String(rec.movie.year) : ''}
+      tone={rec.badge.tone}
+      tileStatus={rec.badge.label}
+      rowStatus={rec.badge.label}
+      services={rec.services.join(',')}
+      selected={controller.selectedIds.has(rec.key)}
+      showSelection={showSelectionControls}
+      svc={svc}
+      observe={index === all.length - 1 ? controller.observeLastItem : undefined}
+      onOpen={openFromShelf}
+      onChoose={openPickerByKey}
+      onToggleSelected={controller.toggleSelected}
+      onMenu={controller.handleItemContextMenu}
+    />
+  ));
 
   return (
     <div className="lib-root" ref={rootRef}>
@@ -432,8 +440,7 @@ function MoviesShelfView() {
         }}
         onResetFilters={controller.resetFilters}
         totalCount={visibleRecords.length}
-        topVisibleIndex={controller.topVisibleIndex}
-        showBackToTop={controller.showBackToTop}
+        position={controller.position}
         onBackToTop={controller.scrollToTop}
       />
 
@@ -462,105 +469,7 @@ function MoviesShelfView() {
             }
           />
         ) : controller.view === 'grid' ? (
-          <div className="lib-grid">
-            {renderedRecords.map((rec) => {
-              const selected = controller.selectedIds.has(rec.key);
-              const href = `#/movies/${rec.key}`;
-              const to = `/movies/${rec.key}`;
-
-              return (
-                <article
-                  key={rec.key}
-                  ref={rec.key === lastKey ? controller.observeLastItem : undefined}
-                  data-item-key={rec.key}
-                  className={selected ? 'lib-tile selected' : 'lib-tile'}
-                  onContextMenu={(event) => {
-                    controller.handleItemContextMenu(event, rec.key, rec.title);
-                  }}
-                >
-                  <a
-                    className="lib-open"
-                    href={href}
-                    onClick={(event) => {
-                      if (
-                        event.defaultPrevented ||
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      ) {
-                        return;
-                      }
-                      event.preventDefault();
-                      controller.handleOpenTitleAnchor(rec.key);
-                      void router.navigate({ to, viewTransition: true });
-                    }}
-                  >
-                    <span
-                      className={rec.movie.poster ? 'lib-poster' : 'lib-poster faux'}
-                      data-hue={rec.movie.poster ? undefined : posterHue(rec.movie.tmdbId)}
-                      aria-hidden="true"
-                    >
-                      {rec.movie.poster ? (
-                        <LibraryPoster src={rec.movie.poster} />
-                      ) : (
-                        <span className="lib-poster-initials">
-                          {rec.title
-                            .split(/\s+/)
-                            .slice(0, 2)
-                            .map((w) => w[0] ?? '')
-                            .join('')
-                            .toUpperCase()}
-                        </span>
-                      )}
-                    </span>
-                    <b className="lib-tile-title" title={rec.title}>{rec.title}</b>
-                    {rec.dateLabel !== '—' ? (
-                      <small className="lib-tile-sub">{rec.dateLabel}</small>
-                    ) : null}
-                  </a>
-
-                  <div className="lib-meta">
-                    <span className={`lib-status-pill ${rec.badge.tone}`}>
-                      {rec.badge.tone === 'ok' ? <Icon name="check" /> : null}
-                      <span>{rec.badge.label}</span>
-                    </span>
-                    {rec.services.length > 0 ? (
-                      <ServiceLogos tags={rec.services} resolveServiceName={svc} />
-                    ) : null}
-                  </div>
-
-                  <footer className="lib-tile-foot">
-                    {showSelectionControls ? (
-                      <button
-                        type="button"
-                        className={selected ? 'lib-pick active' : 'lib-pick'}
-                        aria-pressed={selected}
-                        aria-label={`${selected ? 'Deselect' : 'Select'} ${rec.title}`}
-                        onClick={() => {
-                          controller.toggleSelected(rec.key);
-                        }}
-                      >
-                        {selected ? <Icon name="check" /> : <span className="lib-pick-ring" />}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="lib-choose-btn"
-                      aria-label={`Choose download options for ${rec.title}`}
-                      onClick={() => {
-                        setPickerTmdb(rec.movie.tmdbId);
-                      }}
-                    >
-                      <Icon name="down" />
-                      <span>Choose</span>
-                    </button>
-                  </footer>
-                </article>
-              );
-            })}
-          </div>
+          <div className="lib-grid">{items}</div>
         ) : (
           <div className="lib-list">
             <div className="lib-row head" aria-hidden="true">
@@ -570,102 +479,7 @@ function MoviesShelfView() {
               <span>Services</span>
               <span>Actions</span>
             </div>
-            {renderedRecords.map((rec) => {
-              const selected = controller.selectedIds.has(rec.key);
-              const href = `#/movies/${rec.key}`;
-              const to = `/movies/${rec.key}`;
-
-              return (
-                <div
-                  key={rec.key}
-                  ref={rec.key === lastKey ? controller.observeLastItem : undefined}
-                  data-item-key={rec.key}
-                  className={selected ? 'lib-row selected' : 'lib-row'}
-                  onContextMenu={(event) => {
-                    controller.handleItemContextMenu(event, rec.key, rec.title);
-                  }}
-                >
-                  <a
-                    className="lib-open lib-row-info"
-                    href={href}
-                    onClick={(event) => {
-                      if (
-                        event.defaultPrevented ||
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      ) {
-                        return;
-                      }
-                      event.preventDefault();
-                      controller.handleOpenTitleAnchor(rec.key);
-                      void router.navigate({ to, viewTransition: true });
-                    }}
-                  >
-                    <span
-                      className={rec.movie.poster ? 'lib-row-poster' : 'lib-row-poster faux'}
-                      data-hue={rec.movie.poster ? undefined : posterHue(rec.movie.tmdbId)}
-                      aria-hidden="true"
-                    >
-                      {rec.movie.poster ? (
-                        <LibraryPoster src={rec.movie.poster} />
-                      ) : (
-                        <span>{rec.title.slice(0, 2).toUpperCase()}</span>
-                      )}
-                    </span>
-                    <span className="lib-row-copy">
-                      <span className="lib-row-title">{rec.title}</span>
-                      {rec.movie.year ? (
-                        <small className="lib-row-sub num">{String(rec.movie.year)}</small>
-                      ) : null}
-                    </span>
-                  </a>
-
-                  <span className="lib-row-date num">{rec.dateLabel}</span>
-
-                  <span className="lib-row-qual">
-                    <span className={`lib-status-pill ${rec.badge.tone}`}>{rec.badge.label}</span>
-                  </span>
-
-                  <span className="lib-row-logos">
-                    {rec.services.length > 0 ? (
-                      <ServiceLogos tags={rec.services} resolveServiceName={svc} />
-                    ) : (
-                      <small className="lib-muted">—</small>
-                    )}
-                  </span>
-
-                  <div className="lib-row-actions">
-                    {showSelectionControls ? (
-                      <button
-                        type="button"
-                        className={selected ? 'lib-pick active' : 'lib-pick'}
-                        aria-pressed={selected}
-                        aria-label={`${selected ? 'Deselect' : 'Select'} ${rec.title}`}
-                        onClick={() => {
-                          controller.toggleSelected(rec.key);
-                        }}
-                      >
-                        {selected ? <Icon name="check" /> : <span className="lib-pick-ring" />}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="lib-row-dl"
-                      aria-label={`Download options for ${rec.title}`}
-                      title={`Download options for ${rec.title}`}
-                      onClick={() => {
-                        setPickerTmdb(rec.movie.tmdbId);
-                      }}
-                    >
-                      <Icon name="down" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {items}
           </div>
         )}
       </div>
@@ -675,7 +489,7 @@ function MoviesShelfView() {
         onClose={() => {
           controller.setSortFilterOpen(false);
         }}
-        service={effectiveService}
+        service={criteria.service}
         onServiceChange={controller.setService}
         serviceOptions={serviceOptions}
         status={controller.status}

@@ -8,7 +8,7 @@ export function App() {
   return (
     <StrictMode>
       <AppRuntimeProvider>
-        <SessionGate createRouter={createAppRouter} />
+        <SessionGate createRouter={(runtime) => createAppRouter({ runtime })} />
       </AppRuntimeProvider>
     </StrictMode>
   );

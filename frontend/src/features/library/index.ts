@@ -5,7 +5,7 @@ export {
   type LibraryContextMenuProps,
 } from './LibraryContextMenu';
 export { LibraryHeader, type LibraryHeaderProps } from './LibraryHeader';
-export { LibraryPoster } from './LibraryPoster';
+export { LibraryItem, type LibraryItemProps } from './LibraryItem';
 export { LibraryToolbar, type LibraryToolbarProps } from './LibraryToolbar';
 export {
   QuickPickerDialog,

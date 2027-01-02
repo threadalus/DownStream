@@ -51,7 +51,7 @@ const mockRuntime = {
   },
 };
 
-const mockAppStateResult = { state: mockState };
+const mockAppStateResult = { state: mockState, hasRadarr: true };
 
 const mockNavigation = {
   goBackTo: mockGoBackTo,

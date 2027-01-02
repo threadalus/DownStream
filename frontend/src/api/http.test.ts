@@ -131,6 +131,31 @@ describe('typed HTTP client', () => {
     await expect(client.request('/api/empty')).resolves.toBeNull();
   });
 
+  it('gives back the same object while a large answer is unchanged, and forgets it with the session', async () => {
+    const session = createTestScope();
+    const bodies = [{ n: 1 }, { n: 1 }, { n: 2 }, { n: 2 }];
+    const seen = vi.fn();
+    const validate = (payload: unknown) => { seen(); return payload as { n: number }; };
+    const client = createHttpClient({
+      session: session.scope,
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation(() => Promise.resolve(jsonResponse(bodies.shift()))),
+    });
+    const read = () => client.request('/api/state', { validate, reuseUnchanged: true });
+
+    const first = await read();
+    expect(await read()).toBe(first);
+    expect(seen).toHaveBeenCalledTimes(1);
+    const changed = await read();
+    expect(changed).toEqual({ n: 2 });
+    expect(seen).toHaveBeenCalledTimes(2);
+
+    session.abortSession();
+    const next = await read();
+    expect(next).toEqual({ n: 2 });
+    expect(next).not.toBe(changed);
+    expect(seen).toHaveBeenCalledTimes(3);
+  });
+
   it('never retries mutations (POST, PUT, PATCH, DELETE)', async () => {
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const fetchMock = vi

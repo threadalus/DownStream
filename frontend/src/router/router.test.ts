@@ -1,5 +1,6 @@
 import { createMemoryHistory } from '@tanstack/react-router';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createAppRuntime } from '../app/AppRuntimeContext';
 import { resolveRouteMeta } from '../app/routeMeta';
 import { createAppRouter, parsePlainSearch, stringifyPlainSearch } from './router';
 
@@ -126,5 +127,38 @@ describe('TanStack hash router routes', () => {
     const router = createAppRouter({ history });
     await router.load();
     expect(router.state.location.pathname).toBe('/series');
+  });
+});
+
+describe('first visit', () => {
+  function visit() {
+    vi.stubGlobal('EventSource', class { onmessage = null; onerror = null; close() {} });
+    const asked: string[] = [];
+    const runtime = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation((input) => {
+        asked.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        return Promise.resolve(new Response(JSON.stringify({ radarr: true, movies: [] }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        }));
+      }),
+    });
+    onTestFinished(() => { runtime.dispose(); vi.unstubAllGlobals(); });
+    runtime.session.enterApp();
+    const router = createAppRouter({ runtime, history: createMemoryHistory({ initialEntries: ['/movies'] }) });
+    return { router, asked: () => asked.filter((url) => url === '/api/movies').length };
+  }
+
+  it('asks for the movies while the screen loads, once', async () => {
+    const { router, asked } = visit();
+    await router.load();
+    expect(asked()).toBe(1);
+    await router.navigate({ to: '/movies', search: { again: '1' } });
+    expect(asked()).toBe(1);
+  });
+
+  it('preloads the code without asking for the data', async () => {
+    const { router, asked } = visit();
+    await router.preloadRoute({ to: '/movies' });
+    expect(asked()).toBe(0);
   });
 });

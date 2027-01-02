@@ -47,7 +47,7 @@ import type {
 } from './types';
 import { useSeriesEpisodes, useSeriesRunRefresh, useSeriesUpgrades } from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
-import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useSeriesRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
@@ -78,7 +78,7 @@ function EpisodeDetailLoaded({
   const { setActiveTitleLabel, goBackTo } = useNavigation();
   const { svc } = useAppState();
   const { ask, reviewSheet } = useDownloadAsk();
-  const allLiveCards = useLiveMergedRuns();
+  const seriesCards = useSeriesRuns(series.tvdbId);
 
   const managed = isManaged(config);
 
@@ -107,10 +107,6 @@ function EpisodeDetailLoaded({
     upgrades: upgrades.data?.items,
     episodes,
   });
-  const seriesCards = useMemo(
-    () => allLiveCards.filter((card) => card.tvdbId === series.tvdbId),
-    [allLiveCards, series.tvdbId],
-  );
   useSeriesRunRefresh(runtime, seriesCards, fetchEpisodes, upgrades.reload);
 
   const episode = useMemo(
