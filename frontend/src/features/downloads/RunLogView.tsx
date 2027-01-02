@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef } from 'react';
-import { createTerminalController, type TerminalController } from '../../api/index';
+import { createTerminalController } from '../../api/index';
 import { useAppRuntime } from '../../app/index';
 import {
   MAX_LOG_LINES,
@@ -120,7 +120,7 @@ export const RunLogView = memo(function RunLogView({
 
     mountBuffer();
 
-    const controller: TerminalController = createTerminalController({
+    const controller = createTerminalController({
       session: runtime.session,
     });
 

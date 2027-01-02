@@ -4,7 +4,6 @@ import {
   cmpPos as seriesCmpPos,
   formatEpisodeSpans as seriesFormatEpisodeSpans,
   parseRangeExpr as seriesParseRangeExpr,
-  type TrackSelection as SeriesTrackSelection,
 } from '../features/series/seriesHelpers';
 import type { SeasonTrackData as SeriesSeasonTrackData, SeriesEpisode, TrackAudioItem as SeriesAudio, TrackSubtitleItem as SeriesSub, TrackVideoItem as SeriesVideo } from '../features/series/types';
 import type { TrackAudioOptionItem, TrackOptionsData, TrackSubtitleOptionItem, TrackVideoOptionItem } from './trackOptions';
@@ -279,7 +278,7 @@ describe('trackOptions buildTrackOptions', () => {
   const emptySel: TrackSelection = { video: null, audio: new Set(), subtitles: new Set(), chapters: false };
 
   it('handles null and undefined track data and re-exports identically from series and downloads', () => {
-    const sel: SeriesTrackSelection = emptySel;
+    const sel = emptySel;
     const dlSel: DlTrackSelection = emptySel;
     expect(buildTrackOptions(sel, null)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
     expect(buildTrackOptions(dlSel, undefined)).toEqual({ '--no-video': true, '--no-audio': true, '--no-subs': true });
