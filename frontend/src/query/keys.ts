@@ -45,6 +45,17 @@ export interface InboxPayload {
   [key: string]: unknown;
 }
 
+export interface UpgradeGroup {
+  group: string;
+  where?: string;
+  series: number[];
+}
+
+export interface UpgradeGroupsPayload {
+  groups: UpgradeGroup[];
+  none: number[];
+}
+
 export interface ServiceStatusPayload {
   downloader?: { ok: boolean | null; error?: string; proxy_refused?: string | number | null; [key: string]: unknown };
   authentication?: Record<string, Record<string, unknown>>;
@@ -65,6 +76,7 @@ export const queryKeys = {
   session: ['session'] as const,
   state: ['state'] as const,
   upgrades: ['upgrades', 'list'] as const,
+  upgradeGroups: ['upgrades', 'groups'] as const,
   missing: ['missing'] as const,
   calendar: ['calendar'] as const,
   counts: ['counts'] as const,
@@ -166,6 +178,30 @@ export function moviesQueryOptions(http: HttpClient) {
   });
 }
 
+export function upgradesQueryOptions(http: HttpClient) {
+  return queryOptions({
+    queryKey: queryKeys.upgrades,
+    queryFn: ({ signal }) => http.request('/api/upgrades', { signal }),
+    staleTime: 0,
+  });
+}
+
+export function missingQueryOptions(http: HttpClient) {
+  return queryOptions({
+    queryKey: [...queryKeys.missing, ''],
+    queryFn: ({ signal }) => http.request('/api/missing', { signal }),
+    staleTime: 0,
+  });
+}
+
+export function upgradeGroupsQueryOptions(http: HttpClient) {
+  return queryOptions<UpgradeGroupsPayload>({
+    queryKey: queryKeys.upgradeGroups,
+    queryFn: ({ signal }) => http.request<UpgradeGroupsPayload>('/api/upgrades/groups', { signal }),
+    staleTime: 0,
+  });
+}
+
 export function inboxQueryOptions(http: HttpClient) {
   return queryOptions<InboxPayload>({
     queryKey: queryKeys.inbox,
@@ -181,6 +217,7 @@ export function uiConfigQueryOptions(http: HttpClient) {
       http.request('/api/ui/config', {
         signal,
         validate: parseUiConfigPayload,
+        reuseUnchanged: true,
       }),
     staleTime: 0,
   });

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRuntimeProvider, createAppRuntime, type AppRuntime } from '../../app/AppRuntimeContext';
 import { queryKeys } from '../../query/index';
 import type { MergedRunCard } from './types';
-import { useLiveMergedRuns, useLiveRunCards } from './useLiveMergedRuns';
+import { useLiveMergedRuns, useLiveRunCards, useSeriesRuns } from './useLiveMergedRuns';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -225,5 +225,42 @@ describe('useLiveMergedRuns', () => {
 
     expect(hits()).toBe(1);
     expect(seen.at(-1)?.map((c) => c.id)).toEqual(['wait-seeded']);
+  });
+
+  it('draws a series again for its own progress and for no other', async () => {
+    const { rt } = setupRuntime([]);
+    const drawn: Record<number, number[]> = { 1: [], 2: [], 3: [] };
+    function SeriesProbe({ tvdbId }: { tvdbId: number }) {
+      const cards = useSeriesRuns(tvdbId);
+      useEffect(() => { drawn[tvdbId]?.push(cards[0]?.live?.progress ?? -1); });
+      return null;
+    }
+    act(() => {
+      root = createRoot(container);
+      root.render(
+        <AppRuntimeProvider runtime={rt} autoBoot={false}>
+          <SeriesProbe tvdbId={1} />
+          <SeriesProbe tvdbId={2} />
+          <SeriesProbe tvdbId={3} />
+        </AppRuntimeProvider>,
+      );
+    });
+    await flush();
+    const tick = async (one: number, two: number) => {
+      act(() => {
+        sources.at(-1)?.onmessage?.({
+          data: JSON.stringify([
+            { id: 'a', tvdbId: 1, episodeId: 11, live: { progress: one } },
+            { id: 'b', tvdbId: 2, episodeId: 21, live: { progress: two } },
+          ]),
+          lastEventId: 'q1',
+        });
+      });
+      await flush();
+    };
+    await tick(10, 50);
+    await tick(20, 50);
+    await tick(20, 50);
+    expect(drawn).toEqual({ 1: [-1, 10, 20], 2: [-1, 50], 3: [-1] });
   });
 });

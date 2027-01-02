@@ -1,9 +1,11 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isSeriesWithId } from '../../api/index';
 import { useAppRuntime, useAppState, useNavigation } from '../../app/index';
 import {
   moviesQueryOptions,
   queryKeys,
+  unlessAskedAhead,
   type MoviesPayload,
   type StatePayload,
   type UiConfigPayload,
@@ -25,6 +27,7 @@ import { useDownloadAsk } from '../series/useDownloadAsk';
 import {
   buildIssueSummary,
   buildWeekBuckets,
+  calendarWeekQueryOptions,
   dayHeading,
   epAtMs,
   firstNonEmptyDayIndex,
@@ -33,19 +36,20 @@ import {
   formatTimezoneLabel,
   localDayKey,
   movedFromLabel,
-  releaseCalendarPath,
+  scheduleQueryOptions,
   shiftLocalDayKey,
   spanLabel,
   stripDayNumber,
   stripWeekday,
-  type CalendarEpisode,
   type LateEpisode,
   type ReleaseFilter,
   type ScheduleDayBucket,
   type ScheduleMovie,
-  type SchedulePayload,
   type ScheduleViewMode,
 } from './scheduleHelpers';
+
+/** Rows that fit the first screen. Their posters are drawn with it, and the rest load as they come near. */
+const EAGER_POSTERS = 12;
 
 const FINALE: Record<string, string> = {
   season: 'Season finale',
@@ -72,7 +76,7 @@ function readScrollTop(): number {
 
 export function ScheduleScreen() {
   const runtime = useAppRuntime();
-  const { state: rawState } = useAppState();
+  const { state: rawState, hasRadarr } = useAppState();
   const state = asAppState(rawState);
   const {
     goBackTo,
@@ -148,28 +152,27 @@ export function ScheduleScreen() {
     [state?.service_names],
   );
 
+  const seriesByTvdb = useMemo(
+    () => new Map((rawState?.series ?? []).filter(isSeriesWithId).map((s) => [s.tvdbId, s])),
+    [rawState?.series],
+  );
   const findSeries = useCallback(
     (tvdbId: number, fallbackTitle: string): Partial<SeriesItem> & { title: string } => {
-      const found = state?.series.find((s) => s.tvdbId === tvdbId);
-      return found ?? { title: fallbackTitle };
+      return seriesByTvdb.get(tvdbId) ?? { title: fallbackTitle };
     },
-    [state?.series],
+    [seriesByTvdb],
   );
 
-  const calendarPath = releaseCalendarPath(start, 7);
-  const calendarQuery = useQuery<CalendarEpisode[]>({
-    queryKey: [...queryKeys.calendar, 'schedule', start],
-    queryFn: ({ signal }) => runtime.http.request<CalendarEpisode[]>(calendarPath, { signal }),
-  });
-
-  const scheduleQuery = useQuery<SchedulePayload>({
-    queryKey: ['schedule'],
-    queryFn: ({ signal }) => runtime.http.request<SchedulePayload>('/api/schedule', { signal }),
-  });
+  const refetchOnMount = unlessAskedAhead(runtime.queryClient);
+  const calendarQuery = useQuery({ ...calendarWeekQueryOptions(runtime.http, start), refetchOnMount });
+  const scheduleQuery = useQuery({ ...scheduleQueryOptions(runtime.http), refetchOnMount });
 
   const moviesQuery = useQuery<MoviesPayload>({
     ...moviesQueryOptions(runtime.http),
     queryFn: () => runtime.fetchMovies(),
+    // Asked before the settings are in, so that a first visit doesn't wait for them.
+    enabled: !rawState || hasRadarr,
+    refetchOnMount,
   });
 
   const weekErrorObj = calendarQuery.error ?? scheduleQuery.error;
@@ -397,18 +400,18 @@ export function ScheduleScreen() {
   };
 
   const sortedSeriesForSheet = useMemo(
-    () => [...(state?.series ?? [])].sort((a, b) => a.title.localeCompare(b.title)),
-    [state?.series],
+    () => (hiddenSheetOpen ? [...seriesByTvdb.values()].sort((a, b) => a.title.localeCompare(b.title)) : []),
+    [hiddenSheetOpen, seriesByTvdb],
   );
 
   const issueSummary = buildIssueSummary(radarrOffline, visibleLate.length);
   const hasIssues = radarrOffline || visibleLate.length > 0;
   const timezoneLabel = formatTimezoneLabel(state?.config.settings?.timezone);
 
-  const renderPoster = (src: string | null | undefined, icon: IconName) =>
+  const renderPoster = (src: string | null | undefined, icon: IconName, row: number) =>
     src ? (
       <span className="sched-poster">
-        <SafeImage src={src} alt="" decoding="async" loading="lazy" />
+        <SafeImage src={src} alt="" decoding="async" loading={row < EAGER_POSTERS ? 'eager' : 'lazy'} />
       </span>
     ) : (
       <span className="sched-poster none" aria-hidden="true">
@@ -435,7 +438,7 @@ export function ScheduleScreen() {
     return <div className="sched-empty-row">No releases scheduled</div>;
   };
 
-  const renderDayBlock = (bucket: ScheduleDayBucket) => {
+  const renderDayBlock = (bucket: ScheduleDayBucket, rowsAbove = 0) => {
     const heading = dayHeading(bucket.key, today);
     const hasRows = bucket.films.length > 0 || bucket.eps.length > 0;
 
@@ -445,7 +448,7 @@ export function ScheduleScreen() {
         <div className="sched-rows">
           {hasRows ? (
             <>
-              {bucket.films.map((movie) => {
+              {bucket.films.map((movie, idx) => {
                 const rowKey = `film-${String(movie.tmdbId)}`;
                 return (
                   <a
@@ -461,7 +464,7 @@ export function ScheduleScreen() {
                     }}
                   >
                     <time className="num">All day</time>
-                    {renderPoster(movie.poster || movie.fanart, 'play')}
+                    {renderPoster(movie.poster || movie.fanart, 'play', rowsAbove + idx)}
                     <span className="sched-copy">
                       <b>{movie.title}</b>
                       <small>Digital release</small>
@@ -504,7 +507,7 @@ export function ScheduleScreen() {
                     }}
                   >
                     <time className="num">{formatReleaseTime(epAtMs(ep))}</time>
-                    {renderPoster(series.poster || series.fanart, 'series')}
+                    {renderPoster(series.poster || series.fanart, 'series', rowsAbove + bucket.films.length + idx)}
                     <span className="sched-copy">
                       <b>{series.title}</b>
                       <small>{epLine(ep.sxxeyy, ep.title)}</small>
@@ -820,7 +823,7 @@ export function ScheduleScreen() {
             {selectedBucket ? renderDayBlock(selectedBucket) : null}
           </>
         ) : nonEmptyBuckets.length > 0 ? (
-          nonEmptyBuckets.map((bucket) => renderDayBlock(bucket))
+          nonEmptyBuckets.map((bucket, idx) => renderDayBlock(bucket, idx === 0 ? 0 : EAGER_POSTERS))
         ) : (
           <div className="sched-rows">{renderEmptyRow()}</div>
         )}

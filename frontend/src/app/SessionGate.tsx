@@ -2,20 +2,21 @@ import { RouterProvider } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { SignInScreen, SetupWizardScreen } from '../features/auth/index';
 import type { AppRouter } from '../router/router';
-import { useSession } from './AppRuntimeContext';
+import { useAppRuntime, useSession, type AppRuntime } from './AppRuntimeContext';
 import { UnreachableScreen } from './UnreachableScreen';
 
 interface AuthenticatedRouterProps {
-  createRouter: () => AppRouter;
+  createRouter: (runtime: AppRuntime) => AppRouter;
 }
 
 function AuthenticatedRouter({ createRouter }: AuthenticatedRouterProps) {
-  const [router] = useState(createRouter);
+  const runtime = useAppRuntime();
+  const [router] = useState(() => createRouter(runtime));
   return <RouterProvider router={router} />;
 }
 
 export interface SessionGateProps {
-  createRouter: () => AppRouter;
+  createRouter: (runtime: AppRuntime) => AppRouter;
 }
 
 export function SessionGate({ createRouter }: SessionGateProps) {

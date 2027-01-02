@@ -15,9 +15,11 @@ import {
   NavigationProvider,
   createAppRuntime,
   useNavigation,
+  useNavigationState,
   type AppRuntime,
   type GlobalSearchReturnState,
   type NavigationContextValue,
+  type NavigationState,
 } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import {
@@ -750,10 +752,11 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
   it('forgets earlier series searches when the session resets in place', async () => {
     const runtime = makeRuntime(makeState());
     const key = '/series/900001';
-    let navigation: NavigationContextValue | undefined;
+    let navigation: (NavigationContextValue & Pick<NavigationState, 'overlay'>) | undefined;
     function SeriesPage() {
-      const current = useNavigation();
-      useEffect(() => { navigation = current; }, [current]);
+      const actions = useNavigation();
+      const { overlay } = useNavigationState();
+      useEffect(() => { navigation = { ...actions, overlay }; }, [actions, overlay]);
       return null;
     }
     await mountInRouter(runtime, key, () => <SeriesPage />);

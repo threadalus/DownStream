@@ -316,6 +316,14 @@ export function ProfileEditor({
     [moviesQuery.data],
   );
   const managedSeries = useMemo(() => seriesList.filter((s) => isManaged(config.series?.[String(s.tvdbId)])), [config.series, seriesList]);
+  // The whole library: kept, so that typing in another field doesn't compare every title again.
+  const titleOptions = useMemo(
+    () => [
+      ...managedSeries.map((s) => <option key={`s${String(s.tvdbId)}`} value={`s${String(s.tvdbId)}`}>{s.title}</option>),
+      ...movies.map((m) => <option key={`m${String(m.tmdbId)}`} value={`m${String(m.tmdbId)}`}>{m.title}</option>),
+    ],
+    [managedSeries, movies],
+  );
   const selectedSeries = useMemo(
     () => (selectedTitle.startsWith('s') ? managedSeries.find((s) => `s${String(s.tvdbId)}` === selectedTitle) ?? null : null),
     [managedSeries, selectedTitle],
@@ -725,16 +733,7 @@ export function ProfileEditor({
                   }}
                 >
                   <option value="">Choose a title</option>
-                  {managedSeries.map((s) => (
-                    <option key={`s${String(s.tvdbId)}`} value={`s${String(s.tvdbId)}`}>
-                      {s.title}
-                    </option>
-                  ))}
-                  {movies.map((m) => (
-                    <option key={`m${String(m.tmdbId)}`} value={`m${String(m.tmdbId)}`}>
-                      {m.title}
-                    </option>
-                  ))}
+                  {titleOptions}
                 </select>
               </label>
               <div data-target="">
