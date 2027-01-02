@@ -229,7 +229,6 @@ class Config:
             if key in self.network:
                 # whole: rnet takes only integer seconds, and both HTTP stacks must time out alike
                 check_positive(f"network.{key}", self.network[key])
-        self.curl_impersonate: dict = self.network
         if "curl_impersonate" in kwargs and "network" not in kwargs:
             warnings.warn(
                 "the 'curl_impersonate' config section is deprecated, rename it to 'network'.",

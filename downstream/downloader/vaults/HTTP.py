@@ -54,7 +54,6 @@ class HTTP(Vault):
 
         self.username = username
         self.api_mode = api_mode.lower()
-        self.current_title: str | None = None
         self.session = vault_session(timeout)
         self.api_session_id = None
 
@@ -210,8 +209,6 @@ class HTTP(Vault):
         if isinstance(kid, UUID):
             kid = kid.hex
 
-        title = self.current_title
-
         if self.api_mode == "json":
             try:
                 res = self.request(
@@ -220,7 +217,7 @@ class HTTP(Vault):
                         "kid": kid,
                         "key": key,
                         "service": service.lower(),
-                        "title": title,
+                        "title": None,
                     },
                 )
                 if res.get("status") == "not_found":
@@ -231,7 +228,7 @@ class HTTP(Vault):
             except ValueError:  # an error answer from the vault
                 return False
         else:
-            data = self._query({"service": service.lower(), "kid": kid, "key": key, "title": title})
+            data = self._query({"service": service.lower(), "kid": kid, "key": key, "title": None})
             return data.get("status_code") == 200
 
     def add_keys(self, service: str, kid_keys: dict[UUID | str, str]) -> int:
@@ -251,14 +248,13 @@ class HTTP(Vault):
         }
 
         inserted_count = 0
-        title = self.current_title
         failures: list[Exception] = []
 
         if self.api_mode == "json":
             if self.batch_insert:
                 try:
                     res = self.request(
-                        "InsertKeys", {"keys": processed_kid_keys, "service": service.lower(), "title": title}
+                        "InsertKeys", {"keys": processed_kid_keys, "service": service.lower(), "title": None}
                     )
                     if res.get("status") != "not_found":
                         return int(res.get("inserted", 0))
@@ -274,7 +270,7 @@ class HTTP(Vault):
                             "kid": kid,
                             "key": key,
                             "service": service.lower(),
-                            "title": title,
+                            "title": None,
                         },
                     )
                     if res.get("status") == "not_found":
@@ -285,7 +281,7 @@ class HTTP(Vault):
                     failures.append(e)
         else:
             for kid, key in processed_kid_keys.items():
-                data = self._query({"service": service.lower(), "kid": kid, "key": key, "title": title})
+                data = self._query({"service": service.lower(), "kid": kid, "key": key, "title": None})
                 if data.get("status_code") != 200:
                     failures.append(refusal(data))
                 elif data.get("inserted", True):
@@ -307,13 +303,6 @@ class HTTP(Vault):
                 return
 
             yield from data.get("services", [])
-
-    def set_title(self, title: str) -> None:
-        """
-        Set a title for the next content key insertions.
-        This is optional and will be sent with add_key requests if available.
-        """
-        self.current_title = title
 
     def close(self) -> None:
         """Close the underlying HTTP session."""

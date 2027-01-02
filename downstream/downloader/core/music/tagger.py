@@ -69,14 +69,6 @@ class MusicMetadataResult:
     skipped: bool = False
     reason: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "written": self.written,
-            "artwork_embedded": self.artwork_embedded,
-            "skipped": self.skipped,
-            "reason": self.reason,
-        }
-
 
 def write_music_metadata(
     path: Path, song: Any, *, session: AnySession | None = None, source_md5: str = ""

@@ -395,14 +395,6 @@ class Tracks:
 
         return tree, progress_callables
 
-    def exists(self, by_id: str | None = None, by_url: str | list[str] | None = None) -> bool:
-        """Examine whether a track already exists, by various methods."""
-        if by_id:
-            return any(x.id == by_id for x in self)
-        if by_url:
-            return any(x.url == by_url for x in self)
-        return False
-
     def add(
         self,
         tracks: Tracks
@@ -652,16 +644,6 @@ class Tracks:
         self.select_video(lambda t: str(t.id) not in ids)
         self.select_audio(lambda t: str(t.id) not in ids)
         self.select_subtitles(lambda t: str(t.id) not in ids)
-
-    def filter(self, predicate: Callable[[AnyTrack], bool]) -> Tracks:
-        """Return a new Tracks with tracks filtered by predicate, preserving metadata."""
-        new_tracks = Tracks(manifest_url=self.manifest_url)
-        new_tracks.videos = [t for t in self.videos if predicate(t)]
-        new_tracks.audio = [t for t in self.audio if predicate(t)]
-        new_tracks.subtitles = [t for t in self.subtitles if predicate(t)]
-        new_tracks.chapters = self.chapters
-        new_tracks.attachments = list(self.attachments)
-        return new_tracks
 
     @staticmethod
     def merge_video_selections(*groups: list[Video]) -> list[Video]:

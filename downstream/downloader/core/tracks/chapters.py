@@ -15,8 +15,6 @@ from sortedcontainers import SortedKeyList
 from downstream.downloader.core.tracks import Chapter
 from downstream.downloader.core.utils.webvtt import timestamp_ms
 
-OGM_SIMPLE_LINE_1_FORMAT = re.compile(r"^CHAPTER(?P<number>\d+)=(?P<timestamp>\d{2,}:\d{2}:\d{2}\.\d{3})$")
-OGM_SIMPLE_LINE_2_FORMAT = re.compile(r"^CHAPTER(?P<number>\d+)NAME=(?P<name>.*)$")
 FFMETADATA_SPECIAL = re.compile(r"[=;#\\\r\n]")
 
 
@@ -38,43 +36,6 @@ class Chapters(SortedKeyList, ABC):
                 for i, chapter in enumerate(self, start=1)
             ]
         )
-
-    @classmethod
-    def loads(cls, data: str) -> Chapters:
-        """Load chapter data from a string."""
-        lines = [line.strip() for line in data.strip().splitlines(keepends=False)]
-
-        if len(lines) % 2 != 0:
-            raise ValueError("The number of chapter lines must be even.")
-
-        chapters = []
-
-        for line_1, line_2 in zip(lines[::2], lines[1::2], strict=False):
-            line_1_match = OGM_SIMPLE_LINE_1_FORMAT.match(line_1)
-            if not line_1_match:
-                raise SyntaxError(f"An unexpected syntax error occurred on: {line_1}")
-            line_2_match = OGM_SIMPLE_LINE_2_FORMAT.match(line_2)
-            if not line_2_match:
-                raise SyntaxError(f"An unexpected syntax error occurred on: {line_2}")
-
-            line_1_number, timestamp = line_1_match.groups()
-            line_2_number, name = line_2_match.groups()
-
-            if line_1_number != line_2_number:
-                raise SyntaxError(
-                    f"The chapter numbers {line_1_number} and {line_2_number} do not match on:\n{line_1}\n{line_2}"
-                )
-
-            chapters.append(Chapter(timestamp, name))
-
-        return cls(chapters)
-
-    @classmethod
-    def load(cls, path: Path | str) -> Chapters:
-        """Load chapter data from a file."""
-        if isinstance(path, str):
-            path = Path(path)
-        return cls.loads(path.read_text(encoding="utf8"))
 
     def dumps(self, fallback_name: str = "") -> str:
         """

@@ -61,12 +61,12 @@ class Hola(Proxy):
         login = re.search(r"Login: (.*)\nPassword: (.*)\nProxy-Authorization: (.*)", result.stdout)
         if not login:
             return None
-        username, password, proxy_authorization = login.groups()
+        username, password, _ = login.groups()
 
         servers = re.findall(r"(zagent.*)", result.stdout)
         proxies = []
         for server in servers:
-            host, ip_address, direct, peer, hola, trial, trial_peer, vendor = server.split(",")
+            _host, ip_address, _direct, peer, _hola, _trial, _trial_peer, _vendor = server.split(",")
             proxies.append(f"http://{username}:{password}@{ip_address}:{peer}")
 
         return random.choice(proxies) if proxies else None
