@@ -73,13 +73,40 @@ def key_data(key: Any) -> str:
     return str(key.uri.split(",")[-1])
 
 
-def init_kid(init_data: bytes) -> UUID | None:
-    """The track's own KID: the first real KID of FFprobe's enc_key_id, then of the tenc, then of the PIFF tenc.
+def _tenc_kid(init_data: bytes) -> UUID | None:
+    """First real KID in a standard ISO/IEC 23001-7 ``tenc`` box of ``init_data``."""
+    data_len = len(init_data)
+    at = init_data.find(b"tenc", 4)
+    while at != -1:
+        box_start = at - 4
+        size = int.from_bytes(init_data[box_start:at], "big")
+        if 32 <= size <= data_len - box_start and init_data[at + 4] in (0, 1):
+            kid = UUID(bytes=init_data[at + 12 : at + 28])
+            if kid not in PLACEHOLDER_KIDS:
+                return kid
+            at = init_data.find(b"tenc", box_start + size + 4)
+        else:
+            at = init_data.find(b"tenc", at + 4)
+    return None
 
-    A pssh box is no source, because it can name the KIDs of other renditions too. The PIFF box is read by
-    offset, and only when its AlgorithmID is not 0 (clear): pymp4 parses it but cannot build it again, so
-    ``get_boxes`` raises on it. Without FFprobe it starts at the tenc KID.
+
+def init_kid(init_data: bytes) -> UUID | None:
+    """The track's own KID: the first real KID of the tenc, then of the PIFF tenc, then FFprobe's enc_key_id.
+
+    A pssh box is no source, because it can name the KIDs of other renditions too. The tenc and PIFF boxes are
+    read directly in memory so MP4 init segments never spawn FFprobe; FFprobe runs only as a fallback when no
+    real tenc or PIFF KID is found (for example non-ISOBMFF containers). The PIFF box is read by offset, and
+    only when its AlgorithmID is not 0 (clear).
     """
+    if (kid := _tenc_kid(init_data)) is not None:
+        return kid
+    marker = b"uuid" + PIFF_TENC
+    at = init_data.find(marker)
+    while at != -1:
+        piff_kid = init_data[at + 28 : at + 44]
+        if len(piff_kid) == 16 and (parsed := UUID(bytes=piff_kid)) not in PLACEHOLDER_KIDS and init_data[at + 26]:
+            return parsed
+        at = init_data.find(marker, at + 1)
     try:
         probe = ffprobe(init_data)
     except OSError:
@@ -88,16 +115,6 @@ def init_kid(init_data: bytes) -> UUID | None:
         enc_key_id = stream.get("tags", {}).get("enc_key_id")
         if enc_key_id and (probe_kid := UUID(bytes=base64.b64decode(enc_key_id))) not in PLACEHOLDER_KIDS:
             return probe_kid
-    for tenc in get_boxes(init_data, b"tenc"):
-        if tenc.key_ID not in PLACEHOLDER_KIDS:
-            return tenc.key_ID
-    marker = b"uuid" + PIFF_TENC
-    at = init_data.find(marker)
-    while at != -1:
-        kid = init_data[at + 28 : at + 44]
-        if len(kid) == 16 and UUID(bytes=kid) not in PLACEHOLDER_KIDS and init_data[at + 26]:
-            return UUID(bytes=kid)
-        at = init_data.find(marker, at + 1)
     return None
 
 

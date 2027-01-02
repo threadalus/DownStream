@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
 from itertools import accumulate, pairwise
@@ -75,6 +76,27 @@ from downstream.downloader.core.utilities import get_extension, is_close_match, 
 from downstream.downloader.core.utils import run_proxy
 from downstream.downloader.core.utils.redact import safe_display_url
 from downstream.downloader.core.utils.subprocess import log_tool_run
+
+
+_DEFAULT_CLEARKEY_DECRYPT = ClearKey.decrypt
+_DEFAULT_SAMPLE_AES_DECRYPT = SampleAES.decrypt
+
+
+def _leading_id3_bytes(data: bytes) -> int:
+    """Length of valid leading ID3v2 tags in ``data``; mirrors ``leading_id3`` without file I/O."""
+    size, at = len(data), 0
+    while (nxt := id3_end(data, at)) != at and nxt <= size:
+        at = nxt
+    return at
+
+
+def _can_stream_decrypt(drm: Any) -> bool:
+    """True when ``drm`` is an unpatched ClearKey or SampleAES that supports in-memory parallel decrypt."""
+    if "decrypt" in getattr(drm, "__dict__", ()):
+        return False
+    return (type(drm) is ClearKey and ClearKey.decrypt is _DEFAULT_CLEARKEY_DECRYPT) or (
+        type(drm) is SampleAES and SampleAES.decrypt is _DEFAULT_SAMPLE_AES_DECRYPT
+    )
 
 
 def leading_id3(path: Path) -> int:
@@ -964,15 +986,68 @@ class HLS:
                 # number (RFC 8216 §5.2). Without this the engine used a zero IV and the
                 # output decrypted to garbage.
                 seq_iv = isinstance(drm, ClearKey) and not (key_obj and key_obj.iv)
-                for file in files:
-                    if seq_iv and isinstance(drm, ClearKey) and file.stem.isdigit():
-                        download_i = int(file.stem)
-                        seq = getattr(wanted_segments[download_i], "media_sequence", None)
-                        if seq is None:
-                            seq = media_sequence_start + download_i
-                        drm.iv = int(seq).to_bytes(16, "big")
-                    drm.decrypt(file)
-                merge(to=merged_path, via=files, delete=True, include_map_data=True)
+                if _can_stream_decrypt(drm):
+                    assert isinstance(drm, ClearKey)
+                    jobs: list[tuple[Path, bytes]] = []
+                    for file in files:
+                        seg_iv = drm.iv
+                        if seq_iv and file.stem.isdigit():
+                            download_i = int(file.stem)
+                            seq = getattr(wanted_segments[download_i], "media_sequence", None)
+                            if seq is None:
+                                seq = media_sequence_start + download_i
+                            seg_iv = int(seq).to_bytes(16, "big")
+                        jobs.append((file, seg_iv))
+                    if seq_iv and jobs:
+                        drm.iv = jobs[-1][1]
+
+                    def _decrypt_one(job: tuple[Path, bytes]) -> bytes:
+                        file_path, seg_iv = job
+                        plain = drm.decrypt_bytes(file_path.read_bytes(), iv=seg_iv, name=file_path.name)
+                        if packed:
+                            skip_id3 = _leading_id3_bytes(plain)
+                            if skip_id3:
+                                plain = plain[skip_id3:]
+                        return plain
+
+                    workers = min(len(jobs), os.cpu_count() or 4, config.decryption_concurrency or 8)
+                    with open(merged_path, "wb", buffering=1_048_576) as out_f:
+                        if map_data and map_data[1]:
+                            out_f.write(map_data[1])
+                        if workers <= 1:
+                            for job in jobs:
+                                out_f.write(_decrypt_one(job))
+                                job[0].unlink()
+                        else:
+                            window = workers * 2
+                            inflight: deque[tuple[Path, Future[bytes]]] = deque()
+                            with ThreadPoolExecutor(max_workers=workers) as pool:
+                                job_iter = iter(jobs)
+                                for _ in range(min(window, len(jobs))):
+                                    j = next(job_iter)
+                                    inflight.append((j[0], pool.submit(_decrypt_one, j)))
+                                try:
+                                    while inflight:
+                                        src_file, fut = inflight.popleft()
+                                        plain = fut.result()
+                                        if (nxt := next(job_iter, None)) is not None:
+                                            inflight.append((nxt[0], pool.submit(_decrypt_one, nxt)))
+                                        out_f.write(plain)
+                                        src_file.unlink()
+                                except BaseException:
+                                    for _, pending_fut in inflight:
+                                        pending_fut.cancel()
+                                    raise
+                else:
+                    for file in files:
+                        if seq_iv and isinstance(drm, ClearKey) and file.stem.isdigit():
+                            download_i = int(file.stem)
+                            seq = getattr(wanted_segments[download_i], "media_sequence", None)
+                            if seq is None:
+                                seq = media_sequence_start + download_i
+                            drm.iv = int(seq).to_bytes(16, "big")
+                        drm.decrypt(file)
+                    merge(to=merged_path, via=files, delete=True, include_map_data=True)
 
             spans.append(output)
             events.emit(events.Types.TRACK_DECRYPTED, track=track, drm=drm, segment=output)
@@ -1525,15 +1600,12 @@ class HLS:
                 concat_timeout = 300 + sum(s.stat().st_size for s in segments) // (5 * 1024 * 1024)
                 concat_start = time.monotonic()
                 deadline = concat_start + concat_timeout
-                ran_any = False
 
                 def run_ffmpeg(args: list[Any]) -> None:
-                    nonlocal ran_any
                     cmd = [binaries.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", *args]
-                    timeout: float = deadline - time.monotonic() if ran_any else concat_timeout
+                    timeout: float = deadline - time.monotonic()
                     if timeout <= 0:
                         raise subprocess.TimeoutExpired(cmd, concat_timeout)
-                    ran_any = True
                     subprocess.run(
                         cmd,
                         check=True,
@@ -1543,6 +1615,17 @@ class HLS:
                         encoding="utf-8",
                         errors="replace",
                     )
+
+                def run_remux_batch(runs: list[list[Any]]) -> None:
+                    if len(runs) <= 1:
+                        for run_args in runs:
+                            run_ffmpeg(run_args)
+                        return
+                    workers = min(len(runs), os.cpu_count() or 4, 4)
+                    with ThreadPoolExecutor(max_workers=workers) as remux_pool:
+                        futs = [remux_pool.submit(run_ffmpeg, run_args) for run_args in runs]
+                        for fut in futs:
+                            fut.result()
 
                 video_codecs = [HLS._video_codecs(segment) for segment in segments]
                 dvhe_streams = {
@@ -1586,8 +1669,7 @@ class HLS:
                 else:
                     inputs = segments
 
-                for args in remux_runs:
-                    run_ffmpeg(args)
+                run_remux_batch(remux_runs)
                 if remux_runs:
                     remuxed_timescales = {ts for path in inputs if (ts := HLS._track_timescales(path))}
                     if len(remuxed_timescales) > 1 and skipped and remux_dir is not None:
@@ -1599,9 +1681,10 @@ class HLS:
                             if t and stsd[12:16] in HLS._VISUAL_SAMPLE_ENTRIES
                         ]
                         fallback_args = ["-video_track_timescale", str(max(video_ts))] if video_ts else []
+                        fallback_runs: list[list[Any]] = []
                         for i in skipped:
                             remuxed = remux_dir / f"{i}.mp4"
-                            run_ffmpeg(
+                            fallback_runs.append(
                                 [
                                     "-i",
                                     segments[i],
@@ -1617,6 +1700,7 @@ class HLS:
                                 ]
                             )
                             inputs[i] = remuxed
+                        run_remux_batch(fallback_runs)
                         remuxed_timescales = {ts for path in inputs if (ts := HLS._track_timescales(path))}
                     if len(remuxed_timescales) > 1:
                         with suppress(OSError):
