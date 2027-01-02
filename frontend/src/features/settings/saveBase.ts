@@ -2,6 +2,7 @@ import { replaceEqualDeep } from '@tanstack/react-query';
 import {
   computeWorkerRoutes,
   KEY_FIELDS,
+  trimCacheDir,
   type SettingsConfig,
   type SettingsDraft,
   type SettingsSaveResult,
@@ -41,7 +42,7 @@ export function onlyOurChanges({ sent, saved }: SettingsSaveResult, unit: Unit):
   if (unit === 'settings') {
     const expected = { ...base.settings, ...sent.fields };
     if (expected.cache_dir) {
-      expected.cache_dir = expected.cache_dir.trim().replace(/[/\\]+$/, '');
+      expected.cache_dir = trimCacheDir(expected.cache_dir);
     }
     if (expected.workers) {
       expected.workers = expected.workers.map((worker) => ({
@@ -102,7 +103,7 @@ function hasOtherChangedValue(
         ...Object.keys(saved.service_defaults ?? {}).map((tag) => `worker:${tag}`),
       ]);
   for (const other of keys) {
-    if (other !== key && !sentKeys.has(other) && !sameValue(value(current, other), value(saved, other))) {
+    if (other !== key && (sentKeys.has(key) || !sentKeys.has(other)) && !sameValue(value(current, other), value(saved, other))) {
       return true;
     }
   }
@@ -180,10 +181,11 @@ export function chooseSaveBase(
   if (skippedUndo) {
     return null;
   }
+  // After a reread, a field the earlier save left alone can share that save's base if its value is the same there.
   for (const candidate of new Set(origins.map(({ from }) => from))) {
     const matches = origins.every(({ key, unit, from, follows, prior }) =>
       sameVersion(candidate, from, unit) || KEY_FIELDS.has(key) ||
-      (!(follows && from !== prior?.saved) && key !== 'workers' && sameValue(value(candidate, key), value(from, key))),
+      ((current || !(follows && from !== prior?.saved)) && key !== 'workers' && sameValue(value(candidate, key), value(from, key))),
     );
     if (matches) return candidate;
   }

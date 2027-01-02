@@ -6,6 +6,13 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.25] - 2027-01-03
+
+### Fixed
+
+- Checked the audio and subtitles you reviewed for movies that try an unlisted codec, refused movie downloads that no longer match your settings before they start, and made the messages say what to do next. (#1174)
+- Fixed slow service repository refreshes blocking unrelated service imports during configuration reloads. (#1175)
+
 ## [2.6.24] - 2027-01-03
 
 ### Security

@@ -247,6 +247,64 @@ describe('SettingsScreen queries, saves, drafts, and restore', () => {
     expect(result?.sent.baseConfig.versions).toEqual(base.versions);
   });
 
+  it('saves a route after its own save came back with another client’s route', async () => {
+    const base = uiCfg().config as SettingsConfig;
+    const merged = {
+      ...base,
+      service_defaults: { ATVP: { worker: 'eu' }, DSNP: { worker: 'uk' } },
+      versions: { ...base.versions, service_defaults: 'sd-merged' },
+    } satisfies SettingsConfig;
+    const puts: unknown[] = [];
+    const runtime = createAppRuntime({
+      fetchImpl: vi.fn<typeof fetch>((_, init) => {
+        if (init?.method === 'PUT') {
+          puts.push(JSON.parse(init.body as string));
+          return json(merged);
+        }
+        return json({ ...uiCfg(), config: merged });
+      }),
+    });
+    const store = getSettingsStore(runtime);
+    onTestFinished(() => { runtime.dispose(); });
+    const sent: SettingsDraft = { baseConfig: base, fields: {}, routes: { ATVP: 'eu' }, fieldErrors: [] };
+    store.setReader({
+      saving: () => ({ part: 'connections', sent, result: Promise.resolve({ sent, saved: merged }) }),
+      read: () => null,
+      discard: () => {},
+      refuse: () => {},
+      take: () => {},
+      drop: () => {},
+    });
+    store.flushReader();
+    await flush();
+
+    await store.saveDraft({ ...sent, routes: { ATVP: 'us' } });
+
+    expect(puts).toMatchObject([{ base: merged.versions, service_defaults: { ATVP: { worker: 'us' }, DSNP: { worker: 'uk' } } }]);
+  });
+
+  it('does not blame another client for its own trailing-slash cache folder', async () => {
+    let stored = uiCfg({ cache_dir: '' });
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      if (urlOf(input) !== '/api/ui/config') return json({});
+      if (init?.method !== 'PUT') return json(stored);
+      stored = uiCfg({ cache_dir: '/srv/cache' }, 'v2');
+      return new Promise<Response>(() => {});
+    });
+    const { container, renderPart } = mountSettings('connections', fetchImpl);
+    const folder = () => must(container.querySelector<HTMLInputElement>('input[name="cache_dir"]'));
+    await flush();
+    act(() => { setInput(folder(), '/srv/cache/'); });
+    act(() => { must(container.querySelector<HTMLFormElement>('form')).requestSubmit(); });
+    await flush();
+    expect(stored.config.versions.settings).toBe('v2');
+    act(() => { setInput(folder(), '/srv/next'); });
+    renderPart('maintenance'); await flush();
+    renderPart('connections'); await flush();
+    expect(folder().value).toBe('/srv/next');
+    expect(container.textContent).not.toContain('Changed elsewhere');
+  });
+
   it('waits for every related save before choosing a base', async () => {
     let releaseFirst!: (result: SettingsSaveResult) => void;
     const firstResult = new Promise<SettingsSaveResult>((resolve) => { releaseFirst = resolve; });
