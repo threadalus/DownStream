@@ -388,7 +388,9 @@ def test_fetch_segments_skips_inflate_gzip_for_fresh_non_gzip_requests(
     assert inflated == [], f"inflate_gzip should not open fresh non-gzip segments: {inflated}"
 
 
-def test_hls_parallel_stream_decrypt_failure_removes_merged_and_keeps_sources(tmp_path: Path) -> None:
+def test_hls_parallel_stream_decrypt_failure_removes_merged_and_keeps_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """If parallel streaming HLS decrypt fails mid-span, remove merged_path and keep all source segments."""
     from downstream.downloader.core.drm.sample_aes import SampleAES
     from downstream.downloader.core.manifests import hls as hls_mod
@@ -396,33 +398,31 @@ def test_hls_parallel_stream_decrypt_failure_removes_merged_and_keeps_sources(tm
 
     key = bytes(range(16))
     iv = bytes(range(16, 32))
-    # Build 3 segments: segments 0 and 2 are valid null TS packets; segment 1 is invalid so SampleAES raises.
+    # 6 segments with workers=2 (window=4): seg0 completes and replenishes seg4 before seg1 raises.
     valid_ts = b"\x47\x1f\xff\x10" + b"\xff" * 184
     bad_seg = b"not-mpeg-ts-or-audio"
+    seg_bodies = [bad_seg if i == 1 else valid_ts for i in range(6)]
 
-    playlist_bytes = (
-        "#EXTM3U\n"
-        "#EXT-X-VERSION:3\n"
-        "#EXT-X-TARGETDURATION:4\n"
-        '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x' + iv.hex() + "\n"
-        "#EXTINF:4.0,\nseg0.ts\n"
-        "#EXTINF:4.0,\nseg1.ts\n"
-        "#EXTINF:4.0,\nseg2.ts\n"
-        "#EXT-X-ENDLIST\n"
-    ).encode()
+    playlist_lines = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:3",
+        "#EXT-X-TARGETDURATION:4",
+        '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x' + iv.hex(),
+    ]
+    for i in range(len(seg_bodies)):
+        playlist_lines.extend(["#EXTINF:4.0,", f"seg{i}.ts"])
+    playlist_lines.append("#EXT-X-ENDLIST")
+    playlist_bytes = ("\n".join(playlist_lines) + "\n").encode()
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
             pass
 
         def do_GET(self) -> None:
-            payload = {
-                "/media.m3u8": playlist_bytes,
-                "/key.bin": key,
-                "/seg0.ts": valid_ts,
-                "/seg1.ts": bad_seg,
-                "/seg2.ts": valid_ts,
-            }.get(self.path)
+            routes = {"/media.m3u8": playlist_bytes, "/key.bin": key}
+            for i, body in enumerate(seg_bodies):
+                routes[f"/seg{i}.ts"] = body
+            payload = routes.get(self.path)
             if payload is None:
                 self.send_response(404)
                 self.end_headers()
@@ -440,7 +440,9 @@ def test_hls_parallel_stream_decrypt_failure_removes_merged_and_keeps_sources(tm
     save_path = tmp_path / "Video.ts"
     save_dir = tmp_path / "Video.ts_segments"
     track = Video(url=f"{base}media.m3u8", language="en", descriptor=Video.Descriptor.HLS)
-    # Sanity check that SampleAES qualifies for the parallel stream-decrypt path.
+    # Pin workers=2 (window=4) so the parallel ThreadPoolExecutor + replenishment path runs deterministically.
+    monkeypatch.setattr(hls_mod.config, "decryption_concurrency", 2)
+    monkeypatch.setattr(hls_mod.os, "cpu_count", lambda: 4)
     assert hls_mod._can_stream_decrypt(SampleAES(key, iv))
 
     try:
@@ -459,8 +461,7 @@ def test_hls_parallel_stream_decrypt_failure_removes_merged_and_keeps_sources(tm
         srv.shutdown()
 
     segment_save_dir = save_dir / "segments"
-    merged = segment_save_dir / "0-2.ts"
+    merged = segment_save_dir / "0-5.ts"
     assert not merged.exists(), "truncated merged_path survived decrypt failure"
-    assert (segment_save_dir / "0.ts").read_bytes() == valid_ts
-    assert (segment_save_dir / "1.ts").read_bytes() == bad_seg
-    assert (segment_save_dir / "2.ts").read_bytes() == valid_ts
+    for i, expected in enumerate(seg_bodies):
+        assert (segment_save_dir / f"{i}.ts").read_bytes() == expected
