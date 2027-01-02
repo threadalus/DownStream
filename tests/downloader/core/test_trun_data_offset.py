@@ -4,23 +4,12 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
-from uuid import UUID
 
 import pytest
 
 from tests.downloader.core.test_kid_windows import box, full
 from downstream.downloader.core.config import config
 from downstream.downloader.core.drm.verify import decrypter_for, offsets_not_moof_relative
-
-KID = UUID("11223344556677889900aabbccddeeff")
-KEY = "00112233445566778899aabbccddeeff"
-GPAC_DRM = f"""<?xml version="1.0" encoding="UTF-8"?>
-<GPACDRM type="CENC AES-CTR">
-<CrypTrack trackID="1" IsEncrypted="1" IV_size="8" first_IV="0x0123456789abcdef" saiSavedBox="senc">
-<key KID="0x{KID.hex}" value="0x{KEY}"/>
-</CrypTrack>
-</GPACDRM>
-"""
 
 
 def trun(flags: int) -> bytes:

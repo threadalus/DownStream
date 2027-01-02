@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAppRuntime, useAppState } from '../../app/index';
 import { upgradeChange } from '../../ui/AvailabilityParts';
 import {
@@ -36,10 +36,11 @@ import type {
 } from './types';
 import { useSeriesEpisodes, useSeriesRunRefresh, useSeriesUpgrades } from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
-import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useSeriesRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
+import { runDownloadBatches } from './downloadBatches';
 
 type EpKind = 'busy' | 'up' | 'disk' | 'unaired' | 'miss';
 type SelectableKind = 'miss' | 'disk' | 'up';
@@ -68,6 +69,134 @@ interface EpisodeRowInfo {
   available: boolean;
 }
 
+const NO_RUNS: ReadonlyMap<number, MergedRunCard> = new Map();
+
+function describeRow(
+  ep: SeriesEpisode,
+  found: { readonly services?: EpisodeOffer[] | undefined; readonly upgrade?: UpgradeCandidate | null | undefined } | undefined,
+  runs: ReadonlyMap<number, MergedRunCard>,
+  sentIds: ReadonlySet<number>,
+  now: number,
+): EpisodeRowInfo {
+  const services = found?.services ?? [];
+  const upgrade = found?.upgrade ?? null;
+  const trail = getEpisodeTrailNode(ep, runs, sentIds)
+    ?? (upgrade?.running ? <span className="status">Downloading</span> : null);
+  const kind: EpKind = trail
+    ? 'busy'
+    : upgrade
+      ? 'up'
+      : ep.hasFile
+        ? 'disk'
+        : !due(ep, now)
+          ? 'unaired'
+          : 'miss';
+  return {
+    trail,
+    upgrade,
+    kind,
+    selectable: kind === 'miss' || kind === 'disk' || kind === 'up',
+    services,
+    available: services.length > 0,
+  };
+}
+
+interface EpisodeRowProps {
+  readonly ep: SeriesEpisode;
+  readonly info: EpisodeRowInfo | undefined;
+  readonly visible: boolean;
+  readonly checked: boolean;
+  readonly svc: (tag: string) => string;
+  readonly onShift: (held: boolean) => void;
+  readonly onCheck: (id: number, on: boolean) => void;
+}
+
+/** Only the rows of episodes that are downloading draw again as they progress. */
+const EpisodeRow = memo(function EpisodeRow({ ep, info, visible, checked, svc, onShift, onCheck }: EpisodeRowProps) {
+  const isBusy = Boolean(info?.trail);
+  const dateStr = ep.airDateUtc ? day(ep.airDateUtc) : '';
+  const epRel = release(epAtMs(ep));
+  const epCodeEl = <span className="ep-code num">{ep.combined || code(ep)}</span>;
+  const hasMeta =
+    Boolean(dateStr) ||
+    Boolean(ep.hasFile && (info?.kind !== 'disk' || ep.file)) ||
+    Boolean(info?.services.length);
+
+  const mainEl = (
+    <span className="ep-main">
+      <span className="t">{ep.title}</span>
+      {hasMeta ? (
+        <span className="ep-meta">
+          {dateStr ? (
+            <span className="ep-date">
+              {dateStr}
+              {ep.runtime ? <span className="wide-only">{` · ${String(ep.runtime)} min`}</span> : null}
+            </span>
+          ) : null}
+          <OnDiskMeta episode={ep} hasPill={info?.kind === 'disk'} />
+          {info?.kind === 'up' && info.upgrade && !info.services.some((offer) => offer.change) && (
+            <span>{upgradeChange(info.upgrade)}</span>
+          )}
+          <AvailabilityLine
+            list={info?.services ?? []}
+            disk={ep.file?.height ?? null}
+            busy={isBusy}
+            resolveServiceName={svc}
+          />
+        </span>
+      ) : null}
+    </span>
+  );
+
+  return (
+    <div data-ep={ep.id} hidden={!visible}>
+      {isBusy ? (
+        <div className="ep-row busy">
+          <span className="ep-pad" aria-hidden="true" />
+          {epCodeEl}
+          {mainEl}
+          <span className="trail">{info?.trail}</span>
+        </div>
+      ) : !info?.selectable ? (
+        <div className="ep-row dim">
+          <span className="ep-pad" aria-hidden="true" />
+          {epCodeEl}
+          {mainEl}
+          <span className="ep-pill dim">{epRel ? later(epRel) : 'Not announced'}</span>
+        </div>
+      ) : (
+        <label className={`ep-row${checked ? ' on' : ' pick'} ${info.kind}`}>
+          <input
+            className="tick"
+            type="checkbox"
+            value={ep.id}
+            data-kind={info.kind}
+            checked={checked}
+            onKeyDown={(event) => {
+              onShift(event.shiftKey);
+            }}
+            onClick={(event) => {
+              if (event.shiftKey) onShift(true);
+            }}
+            onChange={(event) => {
+              onCheck(ep.id, event.target.checked);
+            }}
+          />
+          {epCodeEl}
+          {mainEl}
+          {info.kind === 'up' ? (
+            <span className="ep-pill up">Upgrade</span>
+          ) : info.kind === 'disk' ? (
+            <span className="ep-pill disk">On disk</span>
+          ) : (
+            <span className="ep-pill miss">Missing</span>
+          )}
+        </label>
+      )}
+    </div>
+  );
+});
+
 export interface SeriesEpisodesViewProps {
   series: SeriesItem;
   config: SeriesConfigEntry;
@@ -78,7 +207,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const { svc } = useAppState();
   const confirm = useConfirm();
   const { ask, reviewSheet } = useDownloadAsk();
-  const allLiveCards = useLiveMergedRuns();
+  const seriesCards = useSeriesRuns(series.tvdbId);
 
   const now = useReleaseClock();
   const { episodes, error: loadError, reload: fetchEpisodes } = useSeriesEpisodes(runtime, series, u);
@@ -116,11 +245,6 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   useEffect(() => {
     qtRef.current = qt;
   }, [qt]);
-
-  const seriesCards = useMemo(
-    () => allLiveCards.filter((card) => card.tvdbId === series.tvdbId),
-    [allLiveCards, series.tvdbId],
-  );
 
   const cardMap = useMemo(() => {
     const map = new Map<number, MergedRunCard>();
@@ -175,36 +299,20 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
 
   const seasonNums = useMemo(() => [...bySeason.keys()].sort((a, b) => b - a), [bySeason]);
 
+  const idleInfos = useMemo(
+    () => new Map((episodes ?? []).map((e) =>
+      [e.id, describeRow(e, qt.listing.episodes.get(e.id), NO_RUNS, sentIds, now)])),
+    [episodes, qt.listing, sentIds, now],
+  );
   const infos = useMemo(() => {
-    const map = new Map<number, EpisodeRowInfo>();
-    for (const e of episodes ?? []) {
-      const av = qt.listing.episodes.get(e.id);
-      const services = av?.services ?? [];
-      const upgrade = av?.upgrade ?? null;
-      const baseTrail = getEpisodeTrailNode(e, cardMap, sentIds);
-      const trailNode =
-        baseTrail ?? (upgrade?.running ? <span className="status">Downloading</span> : null);
-      const kind: EpKind = trailNode
-        ? 'busy'
-        : upgrade
-          ? 'up'
-          : e.hasFile
-            ? 'disk'
-            : !due(e, now)
-              ? 'unaired'
-              : 'miss';
-      const selectable = kind === 'miss' || kind === 'disk' || kind === 'up';
-      map.set(e.id, {
-        trail: trailNode,
-        upgrade,
-        kind,
-        selectable,
-        services,
-        available: services.length > 0,
-      });
+    if (!cardMap.size) return idleInfos;
+    const map = new Map(idleInfos);
+    for (const id of cardMap.keys()) {
+      const e = epMap.get(id);
+      if (e) map.set(id, describeRow(e, qt.listing.episodes.get(id), cardMap, sentIds, now));
     }
     return map;
-  }, [episodes, qt.listing, cardMap, sentIds, now]);
+  }, [idleInfos, cardMap, epMap, qt.listing, sentIds, now]);
 
   const infosRef = useRef(infos);
   const epMapRef = useRef(epMap);
@@ -486,19 +594,7 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
   const executeDownloadBatches = async (asks: Array<[number[], AskDownloadOptions]>) => {
     setDownloading(true);
     setDownloadError('');
-    const queued: number[] = [];
-    let refusal = '';
-    for (const [ids, opts] of asks) {
-      if (!ids.length) {
-        continue;
-      }
-      const res = await ask(ids, opts);
-      queued.push(...res.queued);
-      refusal = res.refusal;
-      if (refusal) {
-        break;
-      }
-    }
+    const { queued, refusal } = await runDownloadBatches(asks, ask);
     if (!mountedRef.current) {
       return;
     }
@@ -676,6 +772,13 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
       return next;
     });
   };
+
+  const latestCheck = useRef(handleToggleCheckbox);
+  useLayoutEffect(() => {
+    latestCheck.current = handleToggleCheckbox;
+  });
+  const checkEpisode = useCallback((id: number, on: boolean) => { latestCheck.current(id, on); }, []);
+  const noteShift = useCallback((held: boolean) => { shiftHeldRef.current = held; }, []);
 
   const toggleIds = (ids: readonly number[]) => {
     if (!ids.length) {
@@ -1027,103 +1130,18 @@ export function SeriesEpisodesView({ series, config: u }: SeriesEpisodesViewProp
                   </div>
 
                   <div className="group ep-list" id={`ep-s-${String(sn)}`} hidden={isCol}>
-                    {sec.list.map((ep) => {
-                      const info = infos.get(ep.id);
-                      const visible = sec.visibleIds.has(ep.id);
-                      const isBusy = Boolean(info?.trail);
-                      const isChecked = activeSelected.has(ep.id);
-                      const dateStr = ep.airDateUtc ? day(ep.airDateUtc) : '';
-                      const epRel = release(epAtMs(ep));
-                      const epCodeEl = (
-                        <span className="ep-code num">{ep.combined || code(ep)}</span>
-                      );
-                      const hasMeta =
-                        Boolean(dateStr) ||
-                        Boolean(ep.hasFile && (info?.kind !== 'disk' || ep.file)) ||
-                        Boolean(info?.services.length);
-
-                      const mainEl = (
-                        <span className="ep-main">
-                          <span className="t">{ep.title}</span>
-                          {hasMeta ? (
-                            <span className="ep-meta">
-                              {dateStr ? (
-                                <span className="ep-date">
-                                  {dateStr}
-                                  {ep.runtime ? (
-                                    <span className="wide-only">
-                                      {` · ${String(ep.runtime)} min`}
-                                    </span>
-                                  ) : null}
-                                </span>
-                              ) : null}
-                              <OnDiskMeta episode={ep} hasPill={info?.kind === 'disk'} />
-                              {info?.kind === 'up' && info.upgrade && !info.services.some((offer) => offer.change) && (
-                                <span>{upgradeChange(info.upgrade)}</span>
-                              )}
-                              <AvailabilityLine
-                                list={info?.services ?? []}
-                                disk={ep.file?.height ?? null}
-                                busy={isBusy}
-                                resolveServiceName={svc}
-                              />
-                            </span>
-                          ) : null}
-                        </span>
-                      );
-
-                      return (
-                        <div key={ep.id} data-ep={ep.id} hidden={!visible}>
-                          {isBusy ? (
-                            <div className="ep-row busy">
-                              <span className="ep-pad" aria-hidden="true" />
-                              {epCodeEl}
-                              {mainEl}
-                              <span className="trail">{info?.trail}</span>
-                            </div>
-                          ) : !info?.selectable ? (
-                            <div className="ep-row dim">
-                              <span className="ep-pad" aria-hidden="true" />
-                              {epCodeEl}
-                              {mainEl}
-                              <span className="ep-pill dim">
-                                {epRel ? later(epRel) : 'Not announced'}
-                              </span>
-                            </div>
-                          ) : (
-                            <label
-                              className={`ep-row${isChecked ? ' on' : ' pick'} ${info.kind}`}
-                            >
-                              <input
-                                className="tick"
-                                type="checkbox"
-                                value={ep.id}
-                                data-kind={info.kind}
-                                checked={isChecked}
-                                onKeyDown={(event) => {
-                                  shiftHeldRef.current = event.shiftKey;
-                                }}
-                                onClick={(event) => {
-                                  shiftHeldRef.current = shiftHeldRef.current || event.shiftKey;
-                                }}
-                                onChange={(event) => {
-                                  handleToggleCheckbox(ep.id, event.target.checked);
-                                }}
-                              />
-                              {epCodeEl}
-                              {mainEl}
-                              {info.kind === 'up' ? (
-                                <span className="ep-pill up">Upgrade</span>
-                              ) : info.kind === 'disk' ? (
-                                <span className="ep-pill disk">On disk</span>
-                              ) : (
-                                <span className="ep-pill miss">Missing</span>
-                              )}
-                            </label>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {isCol ? null : sec.list.map((ep) => (
+                      <EpisodeRow
+                        key={ep.id}
+                        ep={ep}
+                        info={infos.get(ep.id)}
+                        visible={sec.visibleIds.has(ep.id)}
+                        checked={activeSelected.has(ep.id)}
+                        svc={svc}
+                        onShift={noteShift}
+                        onCheck={checkEpisode}
+                      />
+                    ))}
                   </div>
                 </section>
               );

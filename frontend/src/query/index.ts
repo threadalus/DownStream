@@ -1,11 +1,11 @@
 export {
   ROUTER_PRELOAD_STALE_TIME_MS,
+  askAhead,
+  beginVisit,
   createAppQueryClient,
   createSignInLock,
   invalidateQueriesSafely,
-  isSignInExclusivePath,
-  isSignInExclusiveQueryKey,
-  speculativePrefetch,
+  unlessAskedAhead,
   type SignInLock,
 } from './client';
 
@@ -27,7 +27,7 @@ export {
   countsQueryOptions,
   inboxQueryOptions,
   leftoversQueryOptions,
-  matchSharedQueryPath,
+  missingQueryOptions,
   moviesQueryOptions,
   queryKeys,
   runsListQueryOptions,
@@ -38,11 +38,11 @@ export {
   serviceStatusQueryOptions,
   sessionQueryOptions,
   stateQueryOptions,
-  syncLogQueryOptions,
   uiConfigQueryOptions,
+  upgradeGroupsQueryOptions,
+  upgradesQueryOptions,
   type InboxPayload,
   type LeftoversPayload,
-  type MatchedSharedQuery,
   type MoviesPayload,
   type RunHistoryRow,
   type ServiceChecksPayload,
@@ -51,6 +51,7 @@ export {
   type ServiceStatusPayload,
   type StatePayload,
   type UiConfigPayload,
+  type UpgradeGroupsPayload,
 } from './keys';
 
 export {

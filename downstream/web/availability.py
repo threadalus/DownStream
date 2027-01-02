@@ -856,14 +856,21 @@ def _apple_locator(value: str) -> str:
     return suffix if suffix.startswith("umc.cmc.") else value
 
 
-def _itunes_followups(
+def _itunes_subtitle(title: str, base: str, title_key_fn: Callable[[str], str]) -> bool:
+    prefix, _, subtitle = title.partition(":")
+    return bool(subtitle.strip()) and title_key_fn(prefix.strip()) == title_key_fn(base)
+
+
+def _itunes_splits(
     purchases: Sequence[Mapping[str, Any]],
     locator: str,
-    base_key: str,
+    base_title: str,
     show: Mapping[str, Any] | None,
     title_key_fn: Callable[[str], str],
+    *,
+    earlier: bool,
 ) -> Iterable[dict[str, str]]:
-    """Yield distinct subtitled purchases that still need a season check."""
+    """Yield distinct unsaved purchases that still need a season check."""
     seen = {
         _apple_locator(src["title"])
         for src in sources.series_sources(show)
@@ -874,12 +881,10 @@ def _itunes_followups(
         candidate = _clean_candidate(raw)
         url = candidate["url"] or candidate["id"]
         key = _apple_locator(url)
-        prefix, _, subtitle = candidate["title"].partition(":")
         if (
             not key.startswith("umc.cmc.")
             or key in seen
-            or not subtitle.strip()
-            or title_key_fn(prefix.strip()) != base_key
+            or (not earlier and not _itunes_subtitle(candidate["title"], base_title, title_key_fn))
             or _is_accessible_edition(url)
         ):
             continue
@@ -974,6 +979,7 @@ def probe_service_availability_rows(
         display: display_services.DisplayService | None,
         *,
         after_season: int = 0,
+        before_season: int = 0,
     ) -> dict:
         nonlocal auth_failure
         catalog = (
@@ -986,7 +992,7 @@ def probe_service_availability_rows(
             if auth_failure is not None:
                 details[key] = dict(auth_failure)
             else:
-                source = {} if after_season else (attached or {})
+                source = {} if after_season or before_season else (attached or {})
                 probe_show = {**source, "service": tag, "title": url}
                 if catalog:
                     probe_show["service_options"] = {
@@ -1006,8 +1012,11 @@ def probe_service_availability_rows(
                 except Exception as err:
                     details[key] = failure(err)
                 else:
-                    if after_season and any(
-                        n <= after_season or (season_count and n > season_count) or not _episodes_by_number(eps)
+                    if (after_season or before_season) and any(
+                        n <= after_season
+                        or (before_season and n >= before_season)
+                        or (season_count and n > season_count)
+                        or not _episodes_by_number(eps)
                         for n, eps in episodes.items()
                     ):
                         episodes = {}
@@ -1042,9 +1051,10 @@ def probe_service_availability_rows(
         original = next((r for r in rows if r.get("display_service") == "ITUNES" and r["status"] == "found"), None)
         if not original or not title:
             return rows
-        last = max(map(int, original["seasons"]))
+        first, last = min(map(int, original["seasons"])), max(map(int, original["seasons"]))
+        can_check_earlier = configured and first > 1
         if results is None:
-            if not discover and (not season_count or last >= season_count):
+            if not discover and not can_check_earlier and (not season_count or last >= season_count):
                 return rows
             try:
                 results = search_fn(tag, title)
@@ -1062,14 +1072,31 @@ def probe_service_availability_rows(
         originals = [r for r in purchases if _apple_locator(str(r.get("url") or r.get("id") or "")) == locator]
         if originals:
             original["title"] = _clean_candidate(originals[0])["title"]
-        if not locator.startswith("umc.cmc.") or (season_count and last >= season_count):
+        if not locator.startswith("umc.cmc."):
             return rows
         match, _ = match_search_results(originals, title, serie.get("year"), title_key_fn=title_key_fn)
-        if not match:
+        earlier = match is None
+        if earlier:
+            # A saved subtitled season can point back to the exact series listing.
+            # Never revive an alternative edition of a manually chosen base title.
+            if not can_check_earlier or not originals:
+                return rows
+            match, _ = match_search_results(purchases, title, serie.get("year"), title_key_fn=title_key_fn)
+            if not match or not _itunes_subtitle(original["title"], match["title"], title_key_fn):
+                return rows
+            purchases = [match]
+        elif season_count and last >= season_count:
             return rows
-        for candidate in _itunes_followups(purchases, locator, title_key_fn(match["title"]), show, title_key_fn):
+        for candidate in _itunes_splits(purchases, locator, match["title"], show, title_key_fn, earlier=earlier):
             url = candidate["url"] or candidate["id"]
-            split = probe(url, candidate, [], cached_display(original), after_season=last)
+            split = probe(
+                url,
+                candidate,
+                [],
+                cached_display(original),
+                after_season=0 if earlier else last,
+                before_season=first if earlier else 0,
+            )
             if split["status"] != "empty":
                 split.update(match="needs_confirmation", configured=False, source_url="", split_from=original["url"])
                 rows.append(split)

@@ -64,6 +64,7 @@ export interface LibraryPersistedState {
   readonly selectedIds: readonly string[];
   readonly scroll: number;
   readonly renderLimit?: number;
+  readonly shelf?: ShelfWindow;
 }
 
 export interface LibraryFilterCriteria {
@@ -324,12 +325,7 @@ export function readLibraryState(
     const rec = raw as Record<string, unknown>;
     const q = typeof rec['q'] === 'string' ? rec['q'] : '';
     const service = typeof rec['service'] === 'string' ? rec['service'] : '';
-    const rawStatus =
-      typeof rec['status'] === 'string'
-        ? rec['status']
-        : typeof rec['filter'] === 'string'
-          ? rec['filter']
-          : '';
+    const rawStatus = typeof rec['status'] === 'string' ? rec['status'] : '';
     const status = validStatuses.includes(rawStatus) ? rawStatus : '';
     const rawDate = typeof rec['dateBucket'] === 'string' ? rec['dateBucket'] : '';
     const dateBucket: ReleaseDateBucket = VALID_DATE_BUCKETS.has(rawDate)
@@ -345,6 +341,7 @@ export function readLibraryState(
       ? rec['selectedIds'].filter((id): id is string => typeof id === 'string' && id.length > 0)
       : [];
     const renderLimit = rec['renderLimit'];
+    const shelf = readShelfWindow(rec['shelf']);
     const rawScroll = typeof rec['scroll'] === 'number' && Number.isFinite(rec['scroll'])
       ? Math.max(0, rec['scroll'])
       : 0;
@@ -360,6 +357,7 @@ export function readLibraryState(
       ...(typeof renderLimit === 'number' && Number.isSafeInteger(renderLimit) && renderLimit > 0
         ? { renderLimit }
         : {}),
+      ...(shelf ? { shelf } : {}),
     };
   } catch {
     return fallback;
@@ -377,13 +375,136 @@ export function writeLibraryState(storageKey: string, state: LibraryPersistedSta
   }
 }
 
+/** The titles drawn first on a return, with the height of those above and below standing in for them. */
+export interface ShelfWindow {
+  readonly start: number;
+  readonly end: number;
+  readonly columns: number;
+  readonly above: number;
+  readonly below: number;
+  readonly total: number;
+  readonly width: number;
+}
+
+const readNumber = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : Number.NaN;
+
+function readShelfWindow(raw: unknown): ShelfWindow | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const shelf: ShelfWindow = {
+    start: readNumber(rec['start']),
+    end: readNumber(rec['end']),
+    columns: readNumber(rec['columns']),
+    above: readNumber(rec['above']),
+    below: readNumber(rec['below']),
+    total: readNumber(rec['total']),
+    width: readNumber(rec['width']),
+  };
+  return Object.values(shelf).some(Number.isNaN) || shelf.columns < 1 || shelf.end <= shelf.start ? null : shelf;
+}
+
+/** Measures the rows in view and one each side. mounted is where the drawn titles start and the space kept around them. */
+export function captureShelfWindow(
+  scrollEl: HTMLElement,
+  listContainer: HTMLElement,
+  mounted: { readonly start: number; readonly above: number; readonly below: number },
+  total: number,
+  openedKey: string | null,
+): ShelfWindow | null {
+  const items = shelfItems(listContainer);
+  const first = items.at(0);
+  const last = items.at(items.length - 1);
+  const shelf = listContainer.firstElementChild;
+  if (!first || !last || !shelf || !scrollEl.clientHeight) return null;
+  const columns = shelf.matches('.lib-grid')
+    ? getComputedStyle(shelf).gridTemplateColumns.split(' ').length
+    : 1;
+  const top = computeTopVisibleIndex(scrollEl, listContainer);
+  const [, bottom] = getViewportBounds(scrollEl, listContainer);
+  const from = Math.max(0, top - (top % columns) - columns);
+  let to = top;
+  while (to < items.length && (items.at(to)?.getBoundingClientRect().top ?? bottom) < bottom) to += columns;
+  to = Math.min(items.length, to - (to % columns) + columns);
+  const start = items.at(from);
+  const end = items.at(to - 1);
+  if (!start || !end || (from === 0 && to === items.length && mounted.start === 0)) return null;
+  if (openedKey !== null) {
+    let drawn = false;
+    for (let i = from; i < to && !drawn; i++) drawn = items.at(i)?.dataset['itemKey'] === openedKey;
+    if (!drawn) return null;
+  }
+  return {
+    start: mounted.start + from,
+    end: mounted.start + to,
+    columns,
+    above: mounted.above + start.getBoundingClientRect().top - first.getBoundingClientRect().top,
+    below: mounted.below + last.getBoundingClientRect().bottom - end.getBoundingClientRect().bottom,
+    total,
+    width: window.innerWidth,
+  };
+}
+
+export interface LibraryPositionValue {
+  readonly topIndex: number;
+  readonly scrolled: boolean;
+}
+
+/** Where the shelf is scrolled to. Kept out of React state so that scrolling never draws the shelf again. */
+export interface LibraryPosition {
+  get: () => LibraryPositionValue;
+  set: (topIndex: number, scrolled: boolean) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+export function createLibraryPosition(): LibraryPosition {
+  let value: LibraryPositionValue = { topIndex: 0, scrolled: false };
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (topIndex, scrolled) => {
+      if (value.topIndex === topIndex && value.scrolled === scrolled) return;
+      value = { topIndex, scrolled };
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+/** The shelf's titles by position. The list view's sticky heading row comes before them. */
+export function shelfItems(listContainer: HTMLElement) {
+  const shelf = listContainer.firstElementChild;
+  const children = shelf?.matches('.lib-grid, .lib-list') ? shelf.children : undefined;
+  const first = children?.[0];
+  const head = first instanceof HTMLElement && first.classList.contains('head') ? first : null;
+  const offset = head ? 1 : 0;
+  return {
+    head,
+    length: children ? children.length - offset : 0,
+    at: (index: number) => children?.[index + offset] as HTMLElement | undefined,
+  };
+}
+
+/** The titles from the first one in view on, for as long as the caller reads them. */
+export function* itemsFromTop(scrollEl: HTMLElement, listContainer: HTMLElement): Generator<HTMLElement> {
+  const items = shelfItems(listContainer);
+  for (let i = computeTopVisibleIndex(scrollEl, listContainer); i < items.length; i++) {
+    const item = items.at(i);
+    if (item) yield item;
+  }
+}
+
 export function getViewportBounds(
   scrollEl: HTMLElement,
   listContainer: HTMLElement,
 ): readonly [number, number] {
   const rect = scrollEl.getBoundingClientRect();
-  const stickyHead = listContainer.querySelector<HTMLElement>('.lib-row.head');
-  const headOffset = stickyHead ? stickyHead.offsetHeight : 0;
+  const headOffset = shelfItems(listContainer).head?.offsetHeight ?? 0;
   return [rect.top + headOffset + scrollEl.clientTop, rect.top + scrollEl.clientHeight];
 }
 
@@ -448,7 +569,7 @@ export function computeTopVisibleIndex(
   scrollEl: HTMLElement,
   listContainer: HTMLElement,
 ): number {
-  const items = listContainer.querySelectorAll<HTMLElement>('[data-item-key]');
+  const items = shelfItems(listContainer);
   if (!items.length) {
     return 0;
   }
@@ -457,7 +578,7 @@ export function computeTopVisibleIndex(
   let hi = items.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    const el = items[mid];
+    const el = items.at(mid);
     if (el && el.getBoundingClientRect().bottom <= top + 1) {
       lo = mid + 1;
     } else {

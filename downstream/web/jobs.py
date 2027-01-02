@@ -2232,7 +2232,7 @@ class JobStore:
             target = self._target_path()
             db = self._db(target)
             self._ensure_migrated(target, db)
-            with db.write() as conn:
+            with db.read() as conn:  # admit() looks again before it writes
                 _, document, _, _ = self._read_document_in(conn, db)
                 return _existing_admission([job for job in document.jobs if job.state in ACTIVE_JOB_STATES], request)
         except JobStoreError:
@@ -2251,6 +2251,7 @@ class JobStore:
             target = self._target_path()
             db = self._db(target)
             self._ensure_migrated(target, db)
+            # The write lock waits for an admission that timed out while saving: a plain read would miss its job.
             with db.write() as conn:
                 _, document, _, _ = self._read_document_in(conn, db)
                 active = [job for job in document.jobs if job.state in ACTIVE_JOB_STATES]

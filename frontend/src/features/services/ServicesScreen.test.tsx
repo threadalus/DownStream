@@ -248,6 +248,45 @@ it('releases the lock when start fails and aborts an outstanding busy read on un
   expect(runtime.signInLock.isActive()).toBe(false);
 });
 
+it.each(['network', 'Network'])('explains a terminal %s failure without changing the account', async (failure) => {
+  let signing = false;
+  const { runtime, requests, container } = await mount((path, init) => {
+    if (path === auth) signing = init.method === 'POST';
+    if (path === '/api/busy' && signing) {
+      return Response.json({ ...idle, authentication_setups: [{ service: 'DEMO', state: 'error', failure }] });
+    }
+    return undefined;
+  });
+  await click('[data-signin]');
+  expect(container.querySelector('dialog [role=alert]')?.textContent).toBe(
+    'DownStream couldn’t reach Demo to sign you in. Check your connection, then try again.',
+  );
+  expect(runtime.signInLock.isActive()).toBe(false);
+  expect(runtime.queryClient.getQueryData(queryKeys.services.status('auth'))).toMatchObject({ authentication: validated });
+  expect(requests.filter((request) => request.endsWith(auth))).toEqual(['POST ' + auth]);
+});
+
+it('keeps polling after a temporary sign-in lookup failure and finishes the same sign-in', async () => {
+  let polls = 0;
+  const { runtime, requests, container, count } = await mount((path) => {
+    if (path === auth) polls = 1;
+    if (path === '/api/busy' && polls) {
+      const state = polls++ === 1 ? 'unavailable' : 'authenticated';
+      return Response.json({ ...idle, authentication_setups: [{ service: 'DEMO', state }] });
+    }
+    return undefined;
+  });
+  await click('[data-signin]');
+  expect(runtime.signInLock.isActive()).toBe(true);
+  await advance(999);
+  expect(count('/api/busy')).toBe(2);
+  await advance(1);
+  expect(runtime.signInLock.isActive()).toBe(false);
+  expect(count(statusUrl)).toBe(2);
+  expect(container.querySelector('dialog')).toBeNull();
+  expect(requests.filter((request) => request.endsWith(auth))).toEqual(['POST ' + auth]);
+});
+
 it('cancels conflicting reads before starting and preserves the prompt across failed background refreshes', async () => {
   const pending: AbortSignal[] = [];
   let abortedAtPost: boolean[] | undefined;

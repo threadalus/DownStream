@@ -219,6 +219,90 @@ def task_temp_dir(task_id: str | None = None) -> Iterator[Path]:
         shutil.rmtree(task_dir, ignore_errors=True)
 
 
+def _slot_held(path: str) -> bool:
+    """Return True if another holder currently locks the slot file at `path`.
+
+    Uses direct non-blocking flock on POSIX to avoid constructing a FileLock per file during
+    every slot scan; falls back to FileLock on Windows.
+    """
+    if sys.platform != "win32":
+        import fcntl
+
+        try:
+            fd = os.open(path, os.O_RDWR)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+        return False
+    probe = FileLock(path)
+    try:
+        probe.acquire(timeout=0)
+    except Timeout:
+        return True
+    else:
+        probe.release()
+        return False
+
+
+class _SlotHandle:
+    """Held slot lock backed by direct flock on POSIX or FileLock on Windows."""
+
+    __slots__ = ("_fd", "_lock")
+
+    def __init__(self, *, fd: int | None = None, lock: FileLock | None = None) -> None:
+        self._fd = fd
+        self._lock = lock
+
+    def release(self) -> None:
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            os.close(fd)
+        elif self._lock is not None:
+            lock, self._lock = self._lock, None
+            lock.release()
+
+
+def _try_acquire_slot(path: str) -> _SlotHandle | None:
+    if sys.platform != "win32":
+        import fcntl
+
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return None
+        return _SlotHandle(fd=fd)
+    lock = FileLock(path)
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return None
+    return _SlotHandle(lock=lock)
+
+
+@contextmanager
+def _claim_lock(path: str) -> Iterator[None]:
+    """Serialize slot admission across threads and processes sharing one temp root."""
+    if sys.platform != "win32":
+        import fcntl
+
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+        return
+    with FileLock(path, poll_interval=CLAIM_POLL):
+        yield
+
+
 @contextmanager
 def processing_slot(kind: str, limit: int | None) -> Iterator[None]:
     """Hold one of ``limit`` slots of ``kind`` for the block, waiting for a free one. None is no limit.
@@ -230,20 +314,26 @@ def processing_slot(kind: str, limit: int | None) -> Iterator[None]:
     lock so an unlimited worker cannot admit new work ahead of a stricter pending cap.
     """
     slots = temp_root() / SLOTS_DIR
-    slots.mkdir(parents=True, exist_ok=True)
-    waiter: FileLock | None = None
+    if not slots.is_dir():
+        slots.mkdir(parents=True, exist_ok=True)
+    claim_lock_path = str(slots / f"{kind}.lock")
+    waiter: _SlotHandle | None = None
+    waiter_path: Path | None = None
     try:
         while True:
             # one claim at a time, so waiter registration and admission are serialized together
-            with FileLock(slots / f"{kind}.lock", poll_interval=CLAIM_POLL):
-                if limit is not None and waiter is None:
-                    waiter = FileLock(slots / f"{kind}-want-{limit}-{os.getpid()}-{threading.get_ident()}.lock")
-                    waiter.acquire()
+            with _claim_lock(claim_lock_path):
                 slot = claim_slot(slots, kind, limit)
-                if slot and waiter is not None:
-                    waiter.release()
-                    drop_lock_file(Path(waiter.lock_file))
-                    waiter = None
+                if slot:
+                    if waiter is not None:
+                        waiter.release()
+                        if waiter_path is not None:
+                            drop_lock_file(waiter_path)
+                        waiter = None
+                        waiter_path = None
+                elif limit is not None and waiter is None:
+                    waiter_path = slots / f"{kind}-want-{limit}-{os.getpid()}-{threading.get_ident()}.lock"
+                    waiter = _try_acquire_slot(str(waiter_path))
             if slot:
                 try:
                     yield
@@ -262,37 +352,62 @@ def drop_lock_file(path: Path) -> None:
         path.unlink()
 
 
-def claim_slot(slots: Path, kind: str, limit: int | None) -> FileLock | None:
+def claim_slot(slots: Path, kind: str, limit: int | None) -> _SlotHandle | None:
     """Lock a free ``<kind>-<limit>-<i>.lock`` slot, or None while the holders fill the strictest active or pending limit."""
     held_limits: list[float] = []
     pending_limits: list[float] = []
-    for path in slots.glob(f"{kind}-*-*.lock"):
-        parts = path.stem.split("-")
-        waiting = len(parts) >= 4 and parts[1] == "want"
-        probe = FileLock(path)
-        try:
-            probe.acquire(timeout=0)
-        except Timeout:
-            if waiting:
-                pending_limits.append(int(parts[2]))
-            else:
-                held = parts[-2]
-                held_limits.append(math.inf if held == UNLIMITED else int(held))
-        else:
-            probe.release()
-            if waiting:  # its claimant got a slot, gave up or was killed
-                drop_lock_file(path)
-    effective = min([math.inf if limit is None else limit, *held_limits, *pending_limits])
-    if len(held_limits) >= effective:
+    prefix = f"{kind}-"
+    limit_tag = UNLIMITED if limit is None else str(limit)
+    own_prefix = f"{kind}-{limit_tag}-"
+    candidate: _SlotHandle | None = None
+    try:
+        with os.scandir(slots) as entries:
+            for entry in entries:
+                name = entry.name
+                if not (name.startswith(prefix) and name.endswith(".lock")):
+                    continue
+                stem = name[:-5]
+                parts = stem.split("-")
+                if len(parts) < 3:
+                    continue
+                waiting = stem.startswith(f"{kind}-want-") and len(parts) >= 4
+                if (
+                    candidate is None
+                    and not waiting
+                    and name.startswith(own_prefix)
+                    and parts[-1].isdigit()
+                    and (limit is None or int(parts[-1]) < limit)
+                ):
+                    acquired = _try_acquire_slot(entry.path)
+                    if acquired is not None:
+                        candidate = acquired
+                        continue
+                    held_limits.append(math.inf if limit is None else limit)
+                    continue
+                if _slot_held(entry.path):
+                    if waiting:
+                        pending_limits.append(int(parts[2]))
+                    else:
+                        held = parts[-2]
+                        held_limits.append(math.inf if held == UNLIMITED else int(held))
+                elif waiting:  # its claimant got a slot, gave up or was killed
+                    drop_lock_file(Path(entry.path))
+        effective = min([math.inf if limit is None else limit, *held_limits, *pending_limits])
+        if len(held_limits) >= effective:
+            if candidate is not None:
+                candidate.release()
+                candidate = None
+            return None
+        if candidate is not None:
+            claimed, candidate = candidate, None
+            return claimed
+        for i in itertools.count() if limit is None else range(limit):
+            if (slot := _try_acquire_slot(str(slots / f"{own_prefix}{i}.lock"))) is not None:
+                return slot
         return None
-    for i in itertools.count() if limit is None else range(limit):
-        slot = FileLock(slots / f"{kind}-{UNLIMITED if limit is None else limit}-{i}.lock")
-        try:
-            slot.acquire(timeout=0)
-        except Timeout:
-            continue
-        return slot
-    return None
+    finally:
+        if candidate is not None:
+            candidate.release()
 
 
 def with_task_temp(fn: Callable[P, R]) -> Callable[P, R]:

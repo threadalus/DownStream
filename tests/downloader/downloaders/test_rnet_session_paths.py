@@ -28,7 +28,6 @@ class _Server(ThreadingHTTPServer):
 
     def __init__(self):
         self.hits: list[tuple[str, str | None]] = []
-        self.release = threading.Event()
         self.lock = threading.Lock()
         super().__init__(("127.0.0.1", 0), _Handler)
         self.url = f"http://127.0.0.1:{self.server_address[1]}"
@@ -71,12 +70,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body[:CUT_AFTER])
             self.close_connection = True
             return
-        if self.path == "/stall" and first:
-            self.wfile.write(body[:1000])
-            self.wfile.flush()
-            self.server.release.wait(10)
-            self.close_connection = True
-            return
         self.wfile.write(body)
 
 
@@ -90,7 +83,6 @@ def server(monkeypatch):
     server = _Server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
-    server.release.set()
     server.shutdown()
     server.server_close()
     DOWNLOAD_CANCELLED.clear()

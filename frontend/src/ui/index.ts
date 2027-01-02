@@ -7,7 +7,9 @@ export {
   day,
   epLine,
   language,
+  initialsOf,
   needing,
+  omitKey,
   plural,
   posterHue,
   readChosenFile,
@@ -30,7 +32,7 @@ export { Skeleton, type SkeletonProps } from './Skeleton';
 export { Field, type FieldProps } from './Field';
 export { GoRow, type GoRowProps } from './GoRow';
 export { ProgressBar, type ProgressBarProps, type ProgressVariant } from './ProgressBar';
-export { Badge, type BadgeProps, type BadgeVariant } from './Badge';
+export { Badge, type BadgeProps } from './Badge';
 export { FailedScreen, type FailedScreenProps } from './FailedScreen';
 export { Sheet, type SheetProps } from './Sheet';
 export {
@@ -83,7 +85,6 @@ export {
 } from './AvailabilityParts';
 export {
   DecisionView,
-  ProfilePreview,
   ProfileReportSection,
   ProfileReviewSheet,
   buildDownloadGroups,
@@ -95,7 +96,6 @@ export {
   type ProfileDecision,
   type ProfileFailure,
   type ProfilePart,
-  type ProfilePreviewProps,
   type ProfileReport,
   type ProfileReportSectionProps,
   type ProfileReviewSheetProps,

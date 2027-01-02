@@ -26,7 +26,7 @@ from downstream.downloader.core.api.sanitize import (
     sanitize_log,
 )
 from downstream.downloader.core.api.session_store import CacheRoots, SessionStore
-from downstream.downloader.core.cacher import Cacher, write_cache_file
+from downstream.downloader.core.cacher import Cacher, IdentityRoute, write_cache_file
 from downstream.downloader.core.config import config
 from downstream.downloader.core.remote_protocol import APIErrorCode
 
@@ -128,7 +128,8 @@ def keyed_cache(
     if owns and not prefixes:
         warn_no_identity_cache(service)
     if prefixes and (owns or (temporary and not client_identity)):
-        return Cacher(tag, route=(prefixes, f"_identity/{key_namespace(api_key)}/{service}"))
+        identity_tag = f"_identity/{key_namespace(api_key)}/{service}"
+        return Cacher(tag, route=IdentityRoute(prefixes, identity_tag, policy.identity_writes))
     return Cacher(tag)
 
 

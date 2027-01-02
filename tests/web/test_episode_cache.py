@@ -1,5 +1,8 @@
 import asyncio
+import math
+import random
 import time
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -31,6 +34,18 @@ async def test_cache_restarts_and_separates_sonarr_connections(db):
     assert await cache.read(second, "3") == []
     assert await cache.read(second, "3") == []
     assert client.episodes.call_count == 2
+
+
+async def test_cached_only_read_of_a_reused_sonarr_id_is_incomplete(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    fetch = Mock()
+    cache = episode_cache.Episodes(db, fetch)
+    key = cache.key(target, 3)
+    cache.save(key, [EPISODE], "101:old")
+    cache.publish({key: (target, 3, "202:new")})
+
+    assert await cache.read(target, 3, cached_only=True) is None
+    fetch.assert_not_called()
 
 
 @pytest.mark.parametrize("during_read", [False, True], ids=["saved", "saved while waiting"])
@@ -151,6 +166,10 @@ async def test_adding_the_tvdb_id_to_revisions_keeps_existing_episodes_and_quali
     fetch.assert_not_called()
 
 
+def _cached(cache, target, revisions):
+    return {sid: (rows, complete) for sid, (rows, complete, _) in cache.cached_with_saved(target, revisions).items()}
+
+
 def test_poster_quality_uses_current_library_revision(db):
     from downstream.web import web
 
@@ -193,9 +212,9 @@ def test_cached_rows_require_the_current_catalogue_revision(db):
     key = cache.key(target, 3)
     cache.save(key, [EPISODE], "3:old")
 
-    assert cache.cached(target, {3: "3:old"}) == {3: ([EPISODE], True)}
-    assert cache.cached(target, {3: "3:new"}) == {3: ([EPISODE], False)}
-    assert cache.cached(target, {3: "4:new"}) == {}
+    assert _cached(cache, target, {3: "3:old"}) == {3: ([EPISODE], True)}
+    assert _cached(cache, target, {3: "3:new"}) == {3: ([EPISODE], False)}
+    assert _cached(cache, target, {3: "4:new"}) == {}
 
 
 async def test_unchanged_gap_series_refreshes_when_monitoring_changes_leave_counts_equal(db, monkeypatch):
@@ -208,11 +227,11 @@ async def test_unchanged_gap_series_refreshes_when_monitoring_changes_leave_coun
     key = cache.key(target, 3)
     cache.publish({key: (target, 3, "3:v1")}, priority=[key])
     await cache.refresh()
-    assert cache.cached(target, {3: "3:v1"}) == {3: ([], True)}
+    assert _cached(cache, target, {3: "3:v1"}) == {3: ([], True)}
     clock.time.return_value += 3 * 3600
-    assert cache.cached(target, {3: "3:v1"}) == {3: ([], False)}
+    assert _cached(cache, target, {3: "3:v1"}) == {3: ([], False)}
     await cache.refresh()
-    assert cache.cached(target, {3: "3:v1"}) == {3: ([EPISODE], True)}
+    assert _cached(cache, target, {3: "3:v1"}) == {3: ([EPISODE], True)}
 
 
 def test_episode_revision_changes_for_sonarr_inventory_and_metadata_updates():
@@ -309,12 +328,12 @@ async def test_episode_store_schema_v2_ignores_v1_rows_and_tracks_calendar_chang
     fetch_cal = Mock(side_effect=lambda _target, _start, _end: [dict(e) for e in cal_eps])
 
     cache = episode_cache.Episodes(db, fetch, fetch_calendar=fetch_cal)
-    assert cache.cached(target, {1: "9001:v1"}) == {}
+    assert _cached(cache, target, {1: "9001:v1"}) == {}
     cache.publish({key: (target, 1, "9001:v1")})
     await cache.refresh_calendar(force=True)
     await cache.refresh()
     assert fetch.call_count == 1
-    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["finaleType"] == "season"
+    assert _cached(cache, target, {1: "9001:v1"})[1][0][0]["finaleType"] == "season"
 
     # Unchanged series version, but airDateUtc/hasFile changed in Sonarr's calendar window.
     updated = {
@@ -328,7 +347,7 @@ async def test_episode_store_schema_v2_ignores_v1_rows_and_tracks_calendar_chang
     await cache.refresh_calendar(force=True)
     await cache.refresh()
     assert fetch.call_count == 2
-    saved_ep = cache.cached(target, {1: "9001:v1"})[1][0][0]
+    saved_ep = _cached(cache, target, {1: "9001:v1"})[1][0][0]
     assert saved_ep["airDateUtc"] == air_moved
     assert saved_ep["hasFile"] is True
 
@@ -339,20 +358,20 @@ async def test_episode_store_schema_v2_ignores_v1_rows_and_tracks_calendar_chang
     await cache.refresh_calendar(force=True)
     await cache.refresh()
     assert fetch.call_count == 3
-    saved_ep = cache.cached(target, {1: "9001:v1"})[1][0][0]
+    saved_ep = _cached(cache, target, {1: "9001:v1"})[1][0][0]
     assert saved_ep["monitored"] is False
 
     # Non-empty pre-outage calendar snapshot is preserved intact when Sonarr fails.
-    pre_outage_cal = cache.calendar_snapshot(target)
+    pre_outage_cal = cache.calendar_rows(target, ["1"], episode_cache.ANY_TIME)
     assert pre_outage_cal is not None
-    assert len(pre_outage_cal["episodes"]) == 1
-    assert pre_outage_cal["episodes"][0]["id"] == 101
+    assert [ep["id"] for ep in pre_outage_cal.by_series["1"]] == [101]
     fetch_cal.side_effect = sonarr.SonarrError("sonarr down")
     fetch.side_effect = sonarr.SonarrError("sonarr down")
     await cache.refresh_calendar(force=True)
     await cache.refresh()
-    assert cache.calendar_snapshot(target) == pre_outage_cal
-    assert cache.calendar_snapshot(sonarr.SonarrTarget("https://two", "a")) is None
+    assert cache.calendar_rows(target, ["1"], episode_cache.ANY_TIME) == pre_outage_cal
+    other = sonarr.SonarrTarget("https://two", "a")
+    assert cache.calendar_rows(other, ["1"], episode_cache.ANY_TIME) is None
 
     # Episode pushed outside the calendar window (disappears from calendar) still marks the series dirty.
     fetch_cal.side_effect = lambda _target, _start, _end: [dict(e) for e in cal_eps]
@@ -364,7 +383,7 @@ async def test_episode_store_schema_v2_ignores_v1_rows_and_tracks_calendar_chang
     await cache.refresh_calendar(force=True)
     await cache.refresh()
     assert fetch.call_count == 4
-    assert cache.cached(target, {1: "9001:v1"})[1][0][0]["airDateUtc"] == air_far
+    assert _cached(cache, target, {1: "9001:v1"})[1][0][0]["airDateUtc"] == air_far
 
 
 async def test_refresh_calendar_respects_cadence_for_success_and_errors(db, monkeypatch):
@@ -398,23 +417,20 @@ async def test_refresh_calendar_respects_cadence_for_success_and_errors(db, monk
 
 
 async def test_sync_cycle_hydrates_index_once_and_prunes_stale_orphans(db, monkeypatch):
-    import asyncio
-
     target = sonarr.SonarrTarget("https://one", "a")
     orphan_key = episode_cache.Episodes.key(target, 99)
     db.set_cache_entry(episode_cache.ROWS, orphan_key, [EPISODE])
     db.set_cache_entry(episode_cache.INDEX, orphan_key, ["99:v1", 1.0])
 
     index_reads = 0
-    real_get_entries = db.get_cache_entries
+    read_states = episode_cache._list_states
 
-    def counting_get_entries(store, keys=None):
+    def counting_states(conn, keys=None):
         nonlocal index_reads
-        if store == episode_cache.INDEX:
-            index_reads += 1
-        return real_get_entries(store, keys)
+        index_reads += keys is None
+        return read_states(conn, keys)
 
-    monkeypatch.setattr(db, "get_cache_entries", counting_get_entries)
+    monkeypatch.setattr(episode_cache, "_list_states", counting_states)
     done = asyncio.Event()
 
     def fetch_ep(_target, _sid):
@@ -487,6 +503,177 @@ def test_valid_rows_rejects_non_integer_episode_file_id(db):
     for bad in ("70", True, 70.5, []):
         db.set_cache_entry(episode_cache.ROWS, key, [{**EPISODE, "episodeFileId": bad}])
         db.set_cache_entry(episode_cache.INDEX, key, ["1:v1", now])
-        assert cache.cached(target, {1: "1:v1"}) == {}
+        assert _cached(cache, target, {1: "1:v1"}) == {}
     db.set_cache_entry(episode_cache.ROWS, key, [{**EPISODE, "episodeFileId": 70}])
-    assert cache.cached(target, {1: "1:v1"}) == {1: ([{**EPISODE, "episodeFileId": 70}], True)}
+    assert _cached(cache, target, {1: "1:v1"}) == {1: ([{**EPISODE, "episodeFileId": 70}], True)}
+
+
+def _listing(rng, series_id):
+    now = time.time()
+    rows = []
+    for n in range(rng.randint(0, 12)):
+        at = rng.choice([None, now - rng.uniform(0, 90) * 86400, now + rng.uniform(0, 30) * 86400, -2.0e8 - n])
+        row = {
+            "id": series_id * 100 + n,
+            "seriesId": series_id,
+            "seasonNumber": rng.choice([0, 1, 2]),
+            "episodeNumber": n,
+            "title": rng.choice([None, "Title", "Café"]),
+            "airDate": None,
+            "airDateUtc": at and datetime.fromtimestamp(at, timezone.utc).isoformat().replace("+00:00", "Z"),
+            "hasFile": rng.choice([True, False, None]),
+            "episodeFileId": rng.choice([0, None, 7]),
+            "monitored": rng.choice([True, False, None]),
+            "runtime": rng.choice([42, None]),
+            "finaleType": rng.choice([None, "season"]),
+        }
+        rows.append({**row, "still": "https://image", "file": None})
+    return rows
+
+
+@pytest.mark.parametrize("saved_by", ["this version", "an older version"])
+def test_a_page_reads_from_the_index_what_the_whole_lists_hold(db, saved_by):
+    rng = random.Random(1155)
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    lists = {str(sid): _listing(rng, sid) for sid in range(1, 40)}
+    for sid, rows in lists.items():
+        key = cache.key(target, sid)
+        if saved_by == "this version":
+            cache.save(key, rows, f"{sid}:v1")
+        else:
+            db.set_cache_entry(episode_cache.ROWS, key, rows)
+            db.set_cache_entry(episode_cache.INDEX, key, [f"{sid}:v1", time.time()])
+    revisions = {sid: f"{sid}:v1" for sid in lists}
+    now = time.time()
+    week = episode_cache.Airing(now - 7 * 86400, now + 7 * 86400)
+    for only in (week, week._replace(gaps=True), episode_cache.ANY_TIME, episode_cache.Airing(-math.inf, now, True)):
+
+        def shown(ep):
+            at = episode_cache._iso_ts(ep["airDateUtc"])
+            needs_file = ep["monitored"] is not False and not ep["hasFile"]
+            return (needs_file or not only.gaps) and only.start <= (-math.inf if at is None else at) <= only.end
+
+        expected = {
+            sid: [{k: v for k, v in ep.items() if k not in ("still", "file")} for ep in rows if shown(ep)]
+            for sid, rows in lists.items()
+        }
+        found = cache.cached_with_saved(target, revisions, only)
+        assert {sid: rows for sid, (rows, _, _) in found.items()} == expected
+        assert all(complete for _, complete, _ in found.values())
+
+
+def test_an_indexed_list_changed_by_an_older_version_is_read_anew(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    key = cache.key(target, 1)
+    aired = {**EPISODE, "airDateUtc": "2026-10-01T00:00:00Z"}
+    cache.save(key, [aired], "1:v1")
+    titles = lambda: [
+        (ep["id"], ep["title"])
+        for rows, _, _ in cache.cached_with_saved(target, {"1": "1:v1"}, episode_cache.ANY_TIME).values()
+        for ep in rows
+    ]
+    assert titles() == [(1, None)]
+    db.set_cache_entry(episode_cache.ROWS, key, [{**aired, "title": "Renamed"}])
+    assert titles() == [(1, "Renamed")]
+    db.set_cache_entry(episode_cache.ROWS, key, [{**aired, "seasonNumber": "one"}])
+    assert cache.cached_with_saved(target, {"1": "1:v1"}, episode_cache.ANY_TIME) == {}
+    db.delete_cache_entry(episode_cache.ROWS, key)
+    assert cache.cached_with_saved(target, {"1": "1:v1"}, episode_cache.ANY_TIME) == {}
+    with db.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM episode_rows").fetchone()[0] == 0
+
+
+def test_one_unreadable_revision_hides_only_its_own_list(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    for sid in (1, 2):
+        cache.save(cache.key(target, sid), [{**EPISODE, "id": sid}], f"{sid}:v1")
+    with db.write() as conn:
+        conn.execute(
+            "UPDATE cache_entries SET payload_json = 'not json' WHERE store = ? AND key = ?",
+            (episode_cache.INDEX, cache.key(target, 1)),
+        )
+    found = cache.cached_with_saved(target, {"1": "1:v1", "2": "2:v1"}, episode_cache.ANY_TIME)
+    assert {sid: [ep["id"] for ep in rows] for sid, (rows, _, _) in found.items()} == {"2": [2]}
+
+
+async def test_lists_saved_by_an_older_version_are_indexed_once_outside_requests(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    good, bad, other = (cache.key(target, sid) for sid in (1, 2, 3))
+    db.set_cache_entries(episode_cache.ROWS, {good: [EPISODE], bad: [{}], other: [EPISODE]})
+    db.set_cache_entries(episode_cache.INDEX, {key: [None, time.time()] for key in (good, bad, other)})
+    cache.publish({good: (target, 1, None), bad: (target, 2, None)})
+    await cache._hydrate_index()
+    with db.read() as conn:
+        assert dict(conn.execute("SELECT key, valid FROM episode_lists")) == {good: 1, bad: 0}
+    writes = []
+    write = db.write
+    db.write = lambda **kwargs: writes.append(1) or write(**kwargs)
+    await cache._hydrate_index()
+    assert writes == []
+
+
+async def test_an_unchanged_calendar_rewrites_no_episode(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    air = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    upcoming = [{**EPISODE, "id": n, "seriesId": 1, "episodeNumber": n, "airDateUtc": air} for n in (1, 2, 3)]
+    cache = episode_cache.Episodes(db, Mock(), fetch_calendar=lambda *_: upcoming)
+    cache.publish({cache.key(target, 1): (target, 1, "1:v1")})
+    with db.write() as conn:
+        conn.execute("CREATE TABLE touched (id INTEGER)")
+        for event, row in (("INSERT", "NEW"), ("DELETE", "OLD")):
+            conn.execute(
+                f"CREATE TRIGGER touched_{event} AFTER {event} ON episode_rows "
+                f"BEGIN INSERT INTO touched VALUES ({row}.id); END"
+            )
+
+    async def touched():
+        with db.write() as conn:
+            conn.execute("DELETE FROM touched")
+        await cache.refresh_calendar(force=True)
+        with db.read() as conn:
+            return sorted(row[0] for row in conn.execute("SELECT id FROM touched"))
+
+    assert await touched() == [1, 2, 3]
+    first = cache.calendar_rows(target, ["1"], episode_cache.ANY_TIME)
+    assert await touched() == []
+    second = cache.calendar_rows(target, ["1"], episode_cache.ANY_TIME)
+    assert (second.by_series, second.saved > first.saved) == (first.by_series, True)
+    upcoming[1] = {**upcoming[1], "title": "Named now"}
+    assert await touched() == [2, 2]  # its old row out, its new one in
+
+
+def test_a_calendar_saved_whole_by_an_older_version_is_still_read(db):
+    target = sonarr.SonarrTarget("https://one", "a")
+    cache = episode_cache.Episodes(db, Mock())
+    episodes = [
+        {**EPISODE, "id": n, "seriesId": n, "airDateUtc": f"2026-10-0{n}T00:00:00Z", "hasFile": False}
+        for n in (1, 2, 3)
+    ]
+    entry = {"start": "2026-09-01T00:00:00Z", "end": "2026-11-01T00:00:00Z", "saved": 5.0, "episodes": episodes}
+    db.set_cache_entry(episode_cache.CALENDAR, cache.calendar_key(target), entry)
+    at = lambda value: datetime.fromisoformat(value).timestamp()
+    october = episode_cache.Airing(at("2026-10-01T12:00:00+00:00"), at("2026-10-31T00:00:00+00:00"))
+    found = cache.calendar_rows(target, ["1", "2"], october)
+    assert (found.saved, found.covers) == (5.0, True)
+    assert {sid: [ep["id"] for ep in rows] for sid, rows in found.by_series.items()} == {"2": [2]}
+    later = october._replace(end=at("2026-12-01T00:00:00+00:00"))
+    assert not cache.calendar_rows(target, ["1"], later).covers
+    bad = {**entry, "episodes": [{**episodes[0], "airDateUtc": "soon"}]}
+    db.set_cache_entry(episode_cache.CALENDAR, cache.calendar_key(target), bad)
+    assert cache.calendar_rows(target, ["1"], october) is None
+
+
+def test_a_page_seeks_to_its_episodes_without_scanning_the_table(db):
+    db.ensure_ready()
+    where, bounds = episode_cache._bounds(episode_cache.Airing(0, 1))
+    with db.read() as conn:
+        plan = conn.execute(
+            f"EXPLAIN QUERY PLAN SELECT id FROM episode_rows WHERE store = ? AND key IN (?, ?) {where}",
+            (episode_cache.ROWS, "a", "b", *bounds),
+        ).fetchall()
+    (step,) = (row[3] for row in plan)
+    assert step.startswith("SEARCH episode_rows USING PRIMARY KEY") and "aired>? AND aired<?" in step

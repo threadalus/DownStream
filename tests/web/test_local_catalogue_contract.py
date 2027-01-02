@@ -15,7 +15,6 @@ Every GET route in `downstream.web.web.UI_ROUTES` must be classified below:
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import threading
 from datetime import datetime, timedelta, timezone
@@ -29,6 +28,8 @@ from aiohttp import web as aiohttp_web
 from aiohttp.test_utils import TestClient, TestServer
 
 from downstream.downloader.core.engine import FakeEngine
+from tests.web.fake_sonarr import FakeSonarr
+from tests.web.web_helpers import _reload_web
 
 # Every library / browsing / dashboard GET route in UI_ROUTES -> concrete request path to exercise.
 LOCAL_CATALOGUE_READ_ROUTES: dict[str, str] = {
@@ -104,15 +105,6 @@ class _PoisonedSonarr:
             )
 
         return _fail
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
 
 
 def _ui_get_route_paths(web_mod) -> set[str]:
@@ -235,7 +227,7 @@ async def test_all_local_catalogue_get_routes_make_zero_upstream_sonarr_or_radar
         }
     ]
 
-    fake_sonarr = web.sonarr.FakeSonarr(series=series, episodes=episodes)
+    fake_sonarr = FakeSonarr(series=series, episodes=episodes)
     web.sonarr_sync.set_sonarr(fake_sonarr)
     web.sonarr_sync.set_engine(FakeEngine())
     monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
@@ -375,7 +367,7 @@ async def test_contract_catches_live_sonarr_regression_on_warm_route(
             "series": {},
         }
     )
-    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=[], episodes=[]))
+    web.sonarr_sync.set_sonarr(FakeSonarr(series=[], episodes=[]))
     web.sonarr_sync.set_engine(FakeEngine())
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
     monkeypatch.setattr(web.catalogue.Shelf, "sync", AsyncMock())
@@ -423,7 +415,7 @@ async def test_cached_series_availability_on_cold_tv_shelf_wakes_shelf_without_l
             },
         }
     )
-    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=[], episodes=[]))
+    web.sonarr_sync.set_sonarr(FakeSonarr(series=[], episodes=[]))
     web.sonarr_sync.set_engine(FakeEngine())
     monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -534,7 +526,7 @@ async def test_schedule_and_calendar_partial_episode_cache_misses_stay_local_and
         _ep(4001, 4, 1, "Unmanaged Upcoming", tomorrow_str, tomorrow),
     ]
 
-    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=series, episodes=episodes))
+    web.sonarr_sync.set_sonarr(FakeSonarr(series=series, episodes=episodes))
     web.sonarr_sync.set_engine(FakeEngine())
     monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
@@ -651,7 +643,7 @@ async def test_save_config_release_change_wakes_tv_shelf_without_live_sonarr(
         }
     )
     series = [{"id": 1, "tvdbId": 900001, "title": "Harbor Lights", "monitored": True}]
-    web.sonarr_sync.set_sonarr(web.sonarr.FakeSonarr(series=series, episodes=[]))
+    web.sonarr_sync.set_sonarr(FakeSonarr(series=series, episodes=[]))
     web.sonarr_sync.set_engine(FakeEngine(services=[{"tag": "ATVP"}]))
     monkeypatch.setattr(web.sonarr_sync, "authentication_setups", lambda: [])
     monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())

@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from downstream.downloader.core.api.key_policy import KeyPolicy, api_keys, named_services
+from downstream.downloader.core.cacher import IdentityCacheWrites
+from downstream.downloader.core.config import config
 from downstream.downloader.core.services import Services
 
 pytestmark = pytest.mark.unit
@@ -42,6 +44,51 @@ def test_an_empty_entry_holds_no_grant():
     assert policy.configured and not policy.admin
     assert not any(policy.allows(name, "EXAMPLE") for name in (*GRANTS, "server_proxy"))
     assert policy.grant("server_cdm") is False
+
+
+def test_removed_key_does_not_rearm_identity_writes(tmp_path: Path):
+    key = "removed"
+    IdentityCacheWrites.revoke(key)
+
+    policy = KeyPolicy.of(key, {"users": {"kept": {}}})
+    path = tmp_path / "identity.json"
+    policy.identity_writes.write(path, b"late")
+
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "serve",
+    [
+        {"api_secret": "api", "users": {"named": {}}},
+        {"api_secret": "api"},
+        {},
+    ],
+)
+def test_authorized_keys_write_identity_cache_entries(tmp_path: Path, serve: dict) -> None:
+    path = tmp_path / "identity.json"
+
+    KeyPolicy.of("api", serve).identity_writes.write(path, b"identity")
+
+    assert path.read_bytes() == b"identity"
+
+
+def test_rejected_policy_has_no_device_scope() -> None:
+    serve = {"users": {"good": {}}, "devices": [Path("/x/device.wvd")], "playready_devices": [Path("/x/device.prd")]}
+    policy = KeyPolicy.rejected("bad", serve)
+
+    assert policy.device_scope("widevine") == frozenset()
+    assert policy.device_scope("playready") == frozenset()
+    assert not policy.allows_device("widevine", "device")
+    assert not policy.allows_device("playready", "device")
+    assert policy.devices("devices") == []
+    assert policy.devices("playready_devices") == []
+
+
+def test_rejected_policy_has_no_server_cdm_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "cdm", {"EXAMPLE": "device"})
+
+    assert KeyPolicy.rejected("bad").cdm_config().cdm == {}
 
 
 @pytest.mark.parametrize("value", ["true", 1, "yes"])

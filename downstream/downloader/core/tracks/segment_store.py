@@ -222,10 +222,16 @@ class SegmentStore:
         """
         self.mode = mode
         resumable = self.resumable(mode)
-        digest = fingerprint(manifest_url, segments, extra)
-        record = _sidecar_record(self.save_dir)
-        reused = resumable and record.get("digest") == digest
-        keys = _key_digests(mode.segment_keys)
+        if resumable:
+            digest = fingerprint(manifest_url, segments, extra)
+            record = _sidecar_record(self.save_dir)
+            reused = record.get("digest") == digest
+            keys = _key_digests(mode.segment_keys)
+        else:
+            digest = ""
+            record = {}
+            reused = False
+            keys = []
         if reused:
             self._settle(record, keys)
         else:

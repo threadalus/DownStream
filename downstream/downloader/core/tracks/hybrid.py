@@ -314,9 +314,6 @@ class Hybrid:
                 if os.path.isfile(config.directories.temp / "RPU_UNT.bin"):
                     self.rpu_file = "RPU_UNT.bin"
                     # Mode 3 conversion already done during extraction when not untouched
-                elif os.path.isfile(config.directories.temp / "RPU.bin"):
-                    # RPU already extracted with mode 3
-                    pass
             elif not self.hdr10plus_to_dv:
                 self.measure_dv(area[0] if area else None)
 
@@ -556,7 +553,19 @@ class Hybrid:
 
         with console.status("Detecting active area (crop detection)...", spinner="dots"):
             result_duration = subprocess.run(
-                [ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(input_video)],
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    # without it ffprobe walks every moof of a fragmented MP4 to read the header
+                    "-seekable",
+                    "0",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "json",
+                    str(input_video),
+                ],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -590,6 +599,8 @@ class Hybrid:
                     ffprobe_bin,
                     "-v",
                     "error",
+                    "-seekable",
+                    "0",
                     "-select_streams",
                     "v:0",
                     "-show_entries",

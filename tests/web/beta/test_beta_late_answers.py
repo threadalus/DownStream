@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from beta_harness import FAILED_RUN, FILM, PASSWORD, configured, on_screen, seed_downloads
+from beta_harness import FAILED_RUN, FILM, PASSWORD, _until_route as until, configured, on_screen, seed_downloads
 from test_beta_movies import answer as answer_movies
 from test_beta_movies import import_ends, movies_url, status_on, waiting_on_radarr
 
@@ -160,15 +160,6 @@ def go(page: Page, hash: str) -> None:
     page.evaluate("hash => { location.hash = hash; }", hash)
 
 
-def until(page: Page, check) -> None:
-    """Playwright hands a request to its route only while the test waits on the page."""
-    for _ in range(100):
-        if check():
-            return
-        page.wait_for_timeout(50)
-    raise AssertionError("still not true after 5 s")
-
-
 def seen(page: Page) -> dict:
     """What a late answer must leave as it is: the screen now shown, the place, what is said, focus, an open sheet, and
     the left screen's own root, which nothing is drawn into once it is gone."""
@@ -213,6 +204,7 @@ def test_an_answer_after_the_screen_was_left_draws_and_says_nothing(downstream, 
             page.goto("about:blank")
         page.goto(f"{server.url}/{elsewhere}")
         settled(page)
+        page.wait_for_function(IDLE)
 
         held, holding = [], [True]
 

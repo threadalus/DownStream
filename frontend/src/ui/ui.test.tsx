@@ -70,9 +70,10 @@ afterEach(() => {
 
 describe('format helpers', () => {
   it('formats dates, times, languages, sizes, episodes, activation, and posterHue', () => {
-    const now = new Date();
-    expect(day(now)).toBeTruthy();
+    const now = new Date(2024, 0, 15, 12, 0, 0);
+    expect(day(now)).toBe('15 Jan 2024');
     expect(time(now)).toMatch(/^\d{2}:\d{2}$/);
+    vi.useFakeTimers({ now });
     expect(when(now)).toBe(time(now));
     expect(when('2020-01-15T12:00:00Z')).toContain('2020');
 

@@ -72,7 +72,7 @@ def main(ctx: click.Context, version: bool, debug: bool) -> None:
                 console=console,
                 rich_tracebacks=True,
                 tracebacks_suppress=[click],
-                log_renderer=console._log_render,  # noqa
+                log_renderer=console._log_render,
             )
         ],
     )

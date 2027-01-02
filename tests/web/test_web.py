@@ -31,6 +31,7 @@ from downstream.downloader.core.engine import (
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from tests.web.cache_helpers import seed_service_list
+from tests.web.web_helpers import _reload_web as reloaded_web
 
 STATIC = Path(__file__).parents[2] / "downstream" / "web" / "static"
 STYLESHEET_LINK = re.compile(r'<link\b[^>]*rel="stylesheet"[^>]*href="(/assets/[^"]+\.css)"')
@@ -159,17 +160,6 @@ def test_the_downloader_test_needs_the_setup_code_before_the_setup(tmp_path, mon
 
     assert asyncio.run(go()) == (403, 200)
     assert len(fake.recorded("catalogue.list_services")) == 1  # nothing ran for the request without the code
-
-
-def shut_down(web):
-    """The app's cleanup of its Downloader, as aiohttp runs it when the server stops."""
-
-    async def go():
-        hook = web.stop_downloader(None)
-        await anext(hook)
-        await anext(hook, None)
-
-    asyncio.run(go())
 
 
 def test_service_sites_come_from_url_and_help_and_survive_odd_urls(tmp_path, monkeypatch):
@@ -959,30 +949,6 @@ def test_stats_weeks_start_on_monday_in_the_app_s_time_zone(tmp_path, monkeypatc
         ("2026-11-02", 1),
         ("2026-11-09", 1),
     ]
-
-
-# Runs one of the page's own functions, so its previews are held to what the server does.
-
-
-def reloaded_web(tmp_path, monkeypatch):
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync
-    import downstream.web.web
-
-    importlib.reload(downstream.web.sync)
-    return importlib.reload(downstream.web.web)
-
-
-# Runs the page's real fetchDays against a /api/calendar that, like the route, answers by air date only.
-
-
-# Runs the Schedule's real week, month and details helpers in Europe/Paris: DST ended 2026-10-25 and began 2026-03-29.
-
-
-# Runs the page's real liveTick and openActivity with a /api/runs that answers only when the test says so.
-
-
-# Runs the page's real numbering handlers and hideSeries against the save bar.
 
 
 def test_season_maps_are_suggested_by_dates_else_by_order(tmp_path, monkeypatch):
@@ -3578,7 +3544,8 @@ def test_the_schedule_knows_each_episodes_latest_download(tmp_path, monkeypatch)
                 }
             )
         )
-    assert web.latest_runs() == {
+    episodes = [{"series": {"tvdbId": 1}}, {"series": {"tvdbId": 2}}]
+    assert web.latest_runs(episodes, {"series": {1: {"service": "NF"}}}) == {
         (1, "S01E02"): "20260928-100000-1-S01E02",
         (1, "S01E03"): "20260928-110000-1-S01E03",
     }
@@ -4283,9 +4250,14 @@ def test_behind_the_listed_proxy_each_client_has_its_own_tries_and_none_can_lock
     assert owner == 200  # 35 wrong passwords in all, and the owner still signs in
 
 
+def save_runs(web, cards):
+    web.COORDINATOR.state_db().upsert_runs([(f"run-{n}", {"id": f"run-{n}", **card}) for n, card in enumerate(cards)])
+
+
 def live_stream_app(tmp_path, monkeypatch):
     """The app set up, and /api/runs/live's half-second ticks shortened to 5 ms: each one is counted, so a test
-    measures the stream's own clock (re-check every 10 ticks, keep-alive after 30) without waiting for it."""
+    measures the stream's own clock (re-check every 10 ticks, keep-alive after 30) without waiting for it. The clock is
+    shared and runs on while a re-check is made, so a stream that ends at one ends before the next, 20 ticks on."""
     web = reloaded_web(tmp_path, monkeypatch)
     auth = {"password": "synth-hash", "secret": "synth-signing"}
     web.write_config({**web.read_config(), "auth": auth})
@@ -4328,7 +4300,7 @@ def test_the_live_stream_ends_when_its_session_logs_out(tmp_path, monkeypatch):
 
     status, first, logout, ticks_after = asyncio.run(go())
     assert (status, first, logout) == (200, b"data: []\n\n", 200)
-    assert ticks_after <= 10  # within one re-check (5 s): the logged-out cookie gets nothing more
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check (5 s): the logged-out cookie gets nothing more
 
 
 def test_the_live_stream_ends_when_its_session_expires(tmp_path, monkeypatch):
@@ -4354,7 +4326,7 @@ def test_the_live_stream_ends_when_its_session_expires(tmp_path, monkeypatch):
 
     status, first, ticks_after = asyncio.run(go())
     assert (status, first) == (200, b"data: []\n\n")
-    assert ticks_after <= 10  # within one re-check of the session's end
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check of the session's end
 
 
 def test_the_live_stream_ends_when_the_password_is_taken_out_of_the_config(tmp_path, monkeypatch):
@@ -4376,7 +4348,7 @@ def test_the_live_stream_ends_when_the_password_is_taken_out_of_the_config(tmp_p
 
     status, first, ticks_after = asyncio.run(go())
     assert (status, first) == (200, b"data: []\n\n")
-    assert ticks_after <= 10  # within one re-check: the session's signature alone lets nothing in
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check: the session's signature alone lets nothing in
 
 
 def test_a_header_passed_through_before_proxy_sign_in_was_on_does_not_keep_the_live_stream_open(tmp_path, monkeypatch):
@@ -4401,7 +4373,9 @@ def test_a_header_passed_through_before_proxy_sign_in_was_on_does_not_keep_the_l
 
     status, first, logout, ticks_after = asyncio.run(go())
     assert (status, first, logout) == (200, b"data: []\n\n", 200)
-    assert ticks_after <= 10  # the proxy never vouched for that header: the logged-out cookie was all it had
+    assert (
+        ticks_after < 2 * web.LIVE_RECHECK
+    )  # the proxy never vouched for that header: the logged-out cookie was all it had
 
 
 def test_the_live_stream_reads_the_config_off_the_event_loop(tmp_path, monkeypatch):
@@ -7851,6 +7825,66 @@ def test_ladder_languages_networks_and_the_catch_up_list(tmp_path, monkeypatch):
     assert listed(30) == []
 
 
+def test_missing_episodes_use_the_ranked_source_and_its_season_page(tmp_path, monkeypatch):
+    web = reloaded_web(tmp_path, monkeypatch)
+    show = {
+        "service": "ATVP",
+        "title": "saved",
+        "sources": [
+            {"service": "ATVP", "title": "saved"},
+            {"service": "STAN", "title": "primary", "season_pages": {2: {"service": "BINGE", "url": "second"}}},
+        ],
+    }
+    web.write_config({"series": {1: show}, "settings": {"service_priority": ["STAN", "ATVP"]}})
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "1:rev"}}
+    episodes = [
+        {"id": n, "seasonNumber": n, "episodeNumber": 1, "airDateUtc": f"2026-01-0{n}T00:00:00Z"} for n in (1, 2)
+    ]
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    cache.save(cache.key(target, 7), episodes, "1:rev")
+    now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
+    result = web.missing_of_managed(snapshot, cache, target, None, now)
+    assert [(item["episodeId"], item["service"]) for item in result["items"]] == [(1, "STAN"), (2, "BINGE")]
+
+
+@pytest.mark.parametrize(("catalog", "badge"), [("itunes", "ITUNES"), ("subscription", "ATVP")])
+def test_missing_episode_badge_uses_the_saved_apple_catalogue(tmp_path, monkeypatch, catalog, badge):
+    web = reloaded_web(tmp_path, monkeypatch)
+    source = {"service": "ATVP", "title": "saved", "service_options": {"--catalog": catalog}}
+    web.write_config({"series": {1: {"sources": [source]}}})
+    snapshot = {"series": [{"id": 7, "tvdbId": 1, "title": "Show"}], "versions": {"7": "1:rev"}}
+    episode = {"id": 3, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-01-01T00:00:00Z"}
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(web.COORDINATOR.state_db(), Mock())
+    cache.save(cache.key(target, 7), [episode], "1:rev")
+    now = web.datetime(2026, 2, 1, tzinfo=web.timezone.utc)
+    result = web.missing_of_managed(snapshot, cache, target, None, now)
+    assert [item["service"] for item in result["items"]] == [badge]
+
+
+@pytest.mark.parametrize("key", ["abc", " 1 "])
+async def test_only_numbered_series_reach_release_groups_and_managed_refresh(tmp_path, monkeypatch, key):
+    web = reloaded_web(tmp_path, monkeypatch)
+    show = {"service": "STAN", "title": "saved"}
+    config = {
+        "series": {1: show, key: {**show, "title": "wrong"}},
+        "defaults": {"--tag": "Group"},
+        "settings": {"sonarr_url": "https://sonarr", "sonarr_api_key": "test"},
+    }
+    web.write_config(config)
+    monkeypatch.setattr(web.sonarr_sync, "release_group_defaults", dict)
+    groups = await web.upgrade_groups(None)
+    assert json.loads(groups.text) == {"groups": [{"group": "Group", "where": "", "series": [1]}], "none": []}
+
+    monkeypatch.setattr(web, "_tv_library", lambda coord: [{"tvdbId": 1, "title": "Show", "monitored": True}])
+    monkeypatch.setattr(web, "_tv_services", AsyncMock(return_value={}))
+    refresh = AsyncMock(return_value=None)
+    monkeypatch.setattr(web, "_refresh_series", refresh)
+    await web._refresh_managed(web.COORDINATOR)
+    assert [call.args[2]["title"] for call in refresh.await_args_list] == ["saved"]
+
+
 def test_a_successful_upgrade_check_clears_the_previous_error(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import requests
@@ -8542,7 +8576,6 @@ def test_a_job_serve_never_confirmed_stopped_is_asked_about_first(monkeypatch):
         return {"status": status["s"]}
 
     fake = FakeEngine()
-    fake.on_call("jobs.get", get_job)
     web.sonarr_sync.set_engine(fake)
     fake.on_call("jobs.get", lambda *_a, **_kw: {"status": "cancelled", "completed_time": None})
     assert "still downloading" in web.still_on_serve([5])
@@ -8651,7 +8684,6 @@ def test_a_series_with_its_own_schedule_shows_that_one_only(monkeypatch):
     )
     monkeypatch.setattr(web.sonarr_sync, "sonarr_get", lambda path, **p: sonarr)
     monkeypatch.setattr(web.sonarr_sync, "broadcast_episodes", lambda config, start, end, plans: own)
-    monkeypatch.setattr(web, "latest_runs", lambda: {})
     monkeypatch.setattr(web, "describe_episode", lambda ep, *a, **k: {"id": ep["id"]})
 
     class Request:
@@ -8851,7 +8883,8 @@ def test_a_season_on_another_service_is_upgraded_and_refused_by_that_services_se
     assert web.cdm_refusal([2]) == "Y has no CDM"  # X's device is not Y's
 
 
-def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, monkeypatch):
+@pytest.mark.parametrize("key", ["abc", " 2 "])
+def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, monkeypatch, key):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
     import downstream.web.web
@@ -8870,7 +8903,8 @@ def test_upgrades_ask_each_seasons_service_apart_even_under_one_id(tmp_path, mon
                 "title": "123",
                 "ladder": "HEVC first",
                 "season_pages": {2: {"url": "123", "service": "Y"}},
-            }
+            },
+            key: {"service": "Z", "title": "wrong", "skip_upgrades": True},
         },
         "quality_ladders": [hevc_first],
     }
@@ -10275,11 +10309,6 @@ def test_the_library_folders_are_browsed_and_checked(tmp_path, monkeypatch):
     assert _raises(lambda: web.local_dirs("tv")) and _raises(lambda: web.local_dirs("/a/../b"))
     series = {1: {"id": 7, "path": "/data/tv/Show", "statistics": {"episodeFileCount": 1}}}
     monkeypatch.setattr(web.sonarr_sync, "sonarr_series", lambda wanted: series)
-    monkeypatch.setattr(
-        web.sonarr_sync,
-        "sonarr_get",
-        lambda path, **p: [{"path": "/data/tv/"}] if path == "rootfolder" else [{"path": "/data/tv/Show/S01E01.mkv"}],
-    )
     asked = []
     monkeypatch.setattr(
         web.sonarr_sync,
@@ -10905,7 +10934,9 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
         {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-07-13T09:30:00Z"}
         for n in (1, 2)
     ]
-    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]}))
+    shelf = SimpleNamespace(
+        source=lambda: "one", read_cached=AsyncMock(return_value={"series": [{"id": 3, "tvdbId": 2}]})
+    )
     cache = SimpleNamespace(read=AsyncMock(return_value=episodes))
     request = SimpleNamespace(
         match_info={"series_id": "3"},
@@ -10920,7 +10951,7 @@ def test_episode_page_receives_the_release_moment(tmp_path, monkeypatch, setting
 
 @pytest.mark.parametrize("shelf_state", ["cold", "locked", "partial", "missing tvdb"])
 async def test_episode_page_uses_only_the_requested_series_release(tmp_path, monkeypatch, shelf_state):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -10960,9 +10991,82 @@ async def test_episode_page_uses_only_the_requested_series_release(tmp_path, mon
     assert fake.calls == []
 
 
+async def test_episode_page_uses_live_sonarr_mapping_when_the_tv_shelf_has_no_source(tmp_path, monkeypatch):
+    from tests.web.fake_sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": 1}}
+    web.write_config(config)
+    episode = {"id": 1, "seriesId": 3, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-07-13T09:30:00Z"}
+    fake = FakeSonarr(series=[{"id": 3, "tvdbId": 2}], episodes=[episode])
+    web.sonarr_sync.set_sonarr(fake)
+    db = web.COORDINATOR.state_db()
+    shelf = web.catalogue.Shelf(db, "tv", lambda: "", Mock(), Mock())
+    cache = web.episode_cache.Episodes(db, lambda target, sid: web._episode_rows(fake, target, sid))
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+
+    response = await web.episodes(request)
+
+    assert "X-DownStream-Incomplete" not in response.headers
+    assert "series_list" in [op for op, *_ in fake.calls]
+    assert json.loads(response.text)[0]["release"] == "2026-07-14T20:00:00+10:00"
+
+
+@pytest.mark.parametrize("index", ["absent", "legacy", "unversioned", "no episodes"])
+async def test_direct_episode_read_distinguishes_a_pending_release_from_no_schedule(tmp_path, monkeypatch, index):
+    from tests.web.fake_sonarr import FakeSonarr
+
+    web = reloaded_web(tmp_path, monkeypatch)
+    config = web.read_config()
+    config["settings"]["timezone"] = "Australia/Melbourne"
+    config["series"] = {2: {"managed": True, "release_time": "20:00", "release_day": 1}}
+    web.write_config(config)
+    fake = FakeSonarr()
+    web.sonarr_sync.set_sonarr(fake)
+    db = web.COORDINATOR.state_db()
+    target = web.COORDINATOR.sonarr_target()
+    cache = web.episode_cache.Episodes(db, Mock(side_effect=AssertionError("Contacted Sonarr while browsing")))
+    key = cache.key(target, 3)
+    episode = {"id": 1, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-07-13T09:30:00Z"}
+    series = {"id": 3, "tvdbId": 2}
+    revision = web.episode_cache.version(series)
+    if index == "absent":
+        db.set_cache_entry(web.episode_cache.ROWS, key, [episode])
+    elif index != "no episodes":
+        cache.save(key, [episode], revision.partition(":")[2] if index == "legacy" else None)
+    shelf = web.catalogue.Shelf(db, "tv", lambda: "one", Mock(), Mock())
+    request = SimpleNamespace(
+        match_info={"series_id": "3"},
+        query={},
+        app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
+    )
+    pending = await web.episodes(request)
+    assert pending.headers.get("X-DownStream-Incomplete") == "1"
+    if index == "no episodes":
+        assert key in cache.refresh_requested
+        cache.save(key, [episode], revision)
+    db.set_cache_entry("catalogue.v1", "tv", {"source": "one", "data": {"series": [series], "art": {}}})
+    async with shelf.lock:
+        ready = await web.episodes(request)
+        assert "X-DownStream-Incomplete" not in ready.headers
+        assert json.loads(ready.text)[0]["release"] == "2026-07-14T20:00:00+10:00"
+
+    shelf.current = {"source": "one", "data": {"series": [{"id": 3, "tvdbId": 4}]}}
+    untimed = await web.episodes(request)
+    assert "X-DownStream-Incomplete" not in untimed.headers
+    assert json.loads(untimed.text) == [episode]
+    assert fake.calls == []
+
+
 @pytest.mark.parametrize("mapping", ["shelf", "sonarr", "unknown"])
 async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeypatch, mapping):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -10980,7 +11084,7 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
     revision = web.episode_cache.version({"id": 3, "tvdbId": 2}) if mapping != "unknown" else None
     cache.save(cache.key(target, 3), [episode], revision)
     snapshot = {"series": [other]} if mapping == "shelf" else None
-    shelf = SimpleNamespace(source=lambda: "one", read=AsyncMock(return_value=snapshot))
+    shelf = SimpleNamespace(source=lambda: "one", read_cached=AsyncMock(return_value=snapshot))
     request = SimpleNamespace(
         match_info={"series_id": "3"},
         query={"tvdb": "2"},
@@ -10992,7 +11096,7 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
 
 @pytest.mark.parametrize("episode_only", [True, False])
 async def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch, episode_only):
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     config = web.read_config()
@@ -12322,7 +12426,7 @@ def test_an_upgrade_find_is_left_out_once_sonarr_has_another_file_for_its_episod
     items = [found, changed, deleted, legacy]
     web.write_atomic(web.UPGRADES_FILE, json.dumps({"checked": "2026-10-08T00:55:36+00:00", "items": items}))
     web.write_config({"settings": {"sonarr_url": "https://first"}})
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     fake_sonarr = FakeSonarr()
     sync.set_sonarr(fake_sonarr)
@@ -13057,8 +13161,7 @@ def test_a_find_is_judged_by_its_own_series_check_and_a_series_check_never_dates
         }
         for t in (1, 2)
     ]
-    sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(web, "run_cards", lambda: cards)
+    save_runs(web, cards)
     listed = lambda: json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={}))).text)["items"]
 
     web.scan_upgrades({1})  # series 1 checked since: the service has better than the download brought
@@ -13073,6 +13176,7 @@ def test_a_find_is_judged_by_its_own_series_check_and_a_series_check_never_dates
             "ended": (datetime.fromisoformat(after["series_checked"]["1"]) + timedelta(seconds=1)).isoformat(),
         }
     )
+    save_runs(web, cards)
     assert listed() == []  # downloaded after its own series' check: done
 
     web.UPGRADES_FILE.unlink()  # no full check yet
@@ -13224,8 +13328,7 @@ def test_a_series_check_a_service_failed_in_part_still_lists_what_it_found(tmp_p
         }
         for n in (1, 2)
     ]
-    sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(web, "run_cards", lambda: cards)
+    save_runs(web, cards)
     listed = lambda: [
         i["sxxeyy"] for i in json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={}))).text)["items"]
     ]
@@ -13267,7 +13370,7 @@ def test_replace_from_an_upgrade_find_is_refused_once_sonarr_has_another_file(tm
     )
     files_now = {1: 11, 2: 20}
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     fake_sonarr = FakeSonarr()
 
@@ -13477,8 +13580,7 @@ def test_a_full_check_a_service_failed_in_part_still_lists_what_it_found(tmp_pat
         }
         for n in (1, 2)
     ]
-    sync.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(web, "run_cards", lambda: cards)
+    save_runs(web, cards)
     listed = lambda: [
         i["sxxeyy"] for i in json.loads(asyncio.run(web.upgrades(SimpleNamespace(query={}))).text)["items"]
     ]
@@ -13513,6 +13615,7 @@ def test_a_full_check_a_service_failed_in_part_still_lists_what_it_found(tmp_pat
         ),
     )
     cards[0]["ended"] = since.isoformat()
+    save_runs(web, cards)
     assert web.scan_upgrades() is False
     assert listed() == ["S01E02"]  # S01E02's kept find, made after its download in October: listed
 
@@ -13671,7 +13774,6 @@ def test_the_cdm_option_offers_the_devices_downloader_has(tmp_path, monkeypatch)
         ("route", {"service": "NF", "widevine": "my_l3"}),
     ],
 )
-@responses.activate
 def test_a_cdm_action_makes_the_next_download_read_downloaders_config_again(tmp_path, monkeypatch, action, body):
     # sync.no_cdm reads serve's config kept for 10 minutes: picking a device must not leave "No CDM" standing for that long
     from aiohttp.test_utils import TestClient, TestServer
@@ -14027,7 +14129,8 @@ def test_an_empty_listing_is_told_only_once_episodes_are_out(tmp_path, monkeypat
     assert web.precheck(now) == ["Not ready for its release: Show2 S01E04"]  # Show1 S01E01: nothing can be listed yet
 
 
-def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_path, monkeypatch):
+@pytest.mark.parametrize("key", ["abc", " 1 "])
+def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_path, monkeypatch, key):
     # Sonarr 5 reads each file's tracks: the library is checked without opening a file
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
@@ -14038,6 +14141,7 @@ def test_languages_lists_files_without_an_accepted_or_the_preferred_audio(tmp_pa
     sync = web.sonarr_sync
     (tmp_path / "config.yaml").write_text(
         "settings: {audio_accept: 'fr,en', audio_prefer: fr}\nseries:\n  1: {service: X, title: a}\n"
+        f"  '{key}': {{service: Y, title: wrong, audio_accept: de, audio_prefer: de}}\n"
     )
     monkeypatch.setattr(
         sync,
@@ -14204,7 +14308,7 @@ def test_languages_judges_a_season_on_another_service_by_that_services_audio(tmp
 def test_a_series_titles_are_asked_of_sonarr_in_your_language(monkeypatch):
     # Sonarr 5: the series' metadata language set to the one where you watch (French for France); Sonarr refreshes it
     from downstream.web import web
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = web.sonarr_sync
     monkeypatch.setitem(sync.SETTINGS, "country", "FR")
@@ -14241,7 +14345,7 @@ def test_one_series_is_asked_again_with_its_new_title(monkeypatch):
     # After its titles were asked in French, the page asks the series again: its title in French too
     import asyncio, json
     from downstream.web import web
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = web.sonarr_sync
     old = {
@@ -17288,7 +17392,6 @@ def language_check_web(tmp_path, monkeypatch, status):
     return web, asked, ended
 
 
-@responses.activate
 def test_a_language_check_stopped_while_sonarr_is_asked_scans_nothing(tmp_path, monkeypatch):
     # Stop clicked while Sonarr's status is on its way: the check that follows ends at once, said stopped (#507)
     from aiohttp.test_utils import TestClient, TestServer
@@ -21292,7 +21395,7 @@ def test_cdm_route_response_uses_the_written_snapshot_even_if_yaml_changes_again
 
     def keep_history(_):
         assert cdm.ROUTE_LOCK._is_owned()
-        cdm.set_route(*paths, "NF", widevine="beta")
+        cdm.save_route_state(*paths, "NF", widevine="beta")[0]
 
     monkeypatch.setattr(web, "keep_downloader_yaml", keep_history)
 
@@ -21301,7 +21404,19 @@ def test_cdm_route_response_uses_the_written_snapshot_even_if_yaml_changes_again
 
     response = asyncio.run(web.cdm_action(SimpleNamespace(match_info={"action": "route"}, json=body, app={})))
     result = json.loads(response.text)
-    assert cdm.get_route(*paths, "NF").widevine == "beta"
+    assert (
+        next(
+            (
+                route
+                for name, route in cdm.state_from_snapshot(cdm.snapshot_config(paths[0]), *paths[1:])[0][
+                    "routes"
+                ].items()
+                if name.lower() == "NF".lower()
+            ),
+            cdm.CdmRoute("NF").to_dict(),
+        )["widevine"]
+        == "beta"
+    )
     assert result["route"] == result["routes"]["NF"]
     assert result["route"]["widevine"] == result["map"]["NF"] == "alpha"
     assert result["routes"]["AMZN"]["devices"] == []
@@ -21751,7 +21866,7 @@ def test_cdm_route_and_remote_metadata_only_expose_drm_levels(tmp_path, monkeypa
         "valid": "L3",
         "out_of_range": "",
     }
-    remote = {d["name"]: d for d in cdm.state(*paths)["remote"]}
+    remote = {d["name"]: d for d in cdm.state_from_snapshot(cdm.snapshot_config(paths[0]), *paths[1:])[0]["remote"]}
     for name in ("alias", "boolean"):
         assert "system_id" not in remote[name] and "security_level" not in remote[name]
     assert remote["numeric"]["system_id"] == 26830
@@ -22611,7 +22726,7 @@ def test_direct_film_activity_from_disk(tmp_path, monkeypatch):
     )
     run.finish("downloaded")
     request = SimpleNamespace(query={}, method="GET", match_info={"batch": batch})
-    assert web.latest_runs() == {}
+    assert web.sonarr_sync.latest_run_ids([]) == {}
     assert web.series_health(web.cards_on_disk()) == {}
     assert json.loads(asyncio.run(web.runs(request)).body)[0]["id"] == run.id
     assert json.loads(asyncio.run(web.v1_downloads(request)).body)[0]["state"] == "downloaded"
@@ -23414,6 +23529,36 @@ def test_post_probe_preserves_cached_qualities_and_qualities_checked(tmp_path, m
     assert "qualities" not in body2
 
 
+@pytest.mark.parametrize("posted", [False, True], ids=["disk", "request"])
+@pytest.mark.parametrize(
+    ("services", "priority", "expected"),
+    [(["ATVP"], None, "ATVP"), (["ATVP", "STAN"], None, "STAN"), (["ATVP", "STAN"], [], "ATVP")],
+)
+async def test_check_episodes_uses_primary_saved_source(tmp_path, monkeypatch, posted, services, priority, expected):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    web, cookie = signed_in_web(tmp_path, monkeypatch)
+    show = {"sources": [{"service": tag, "title": f"listing-{tag}"} for tag in services]}
+    if priority is not None:
+        show["service_priority"] = priority
+    config = web.read_config()
+    config["settings"]["service_priority"] = ["STAN", "ATVP"]
+    config["series"] = {7: show}
+    web.write_config(config)
+    probe = Mock(return_value={"available": {}, "titles": []})
+    monkeypatch.setattr(web, "probe_series", probe)
+    body = {"tvdbId": 7, "seriesId": 8, "title": "Show"}
+    if posted:
+        body["show"] = show
+    app = web.build_app(register_loops=False)
+    async with TestClient(TestServer(app), cookies={web.SESSION_COOKIE: cookie}) as client:
+        response = await client.post("/api/probe/qualities", json=body, headers={"X-DownStream": "1"})
+        assert response.status == 200, await response.text()
+    checked = probe.call_args.args[0]
+    assert (checked["service"], checked["title"]) == (expected, f"listing-{expected}")
+    assert checked["sources"] == show["sources"]
+
+
 def test_post_probe_qualities_probes_missing_refreshes_persists_and_isolates_coordinators(tmp_path, monkeypatch):
     from aiohttp.test_utils import TestClient, TestServer
     from downstream.downloader.core.engine import TrackList
@@ -23475,7 +23620,7 @@ def test_post_probe_qualities_probes_missing_refreshes_persists_and_isolates_coo
         elsewhere={"3": {"service": "DSNP", "url": "u", "count": 4}},
     )
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     alt_coord = web.JobCoordinator(
         data_dir=tmp_path / "alt-coord",
@@ -23875,7 +24020,7 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
     from datetime import datetime, timezone
 
     from aiohttp.test_utils import TestClient, TestServer
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
     sync = web.sonarr_sync

@@ -63,11 +63,12 @@ import {
   useSeriesRunRefresh, useSeriesUpgradeMutation, useSeriesUpgrades,
 } from './queries';
 import { useDownloadAsk, type AskDownloadOptions } from './useDownloadAsk';
-import { useLiveMergedRuns } from './useLiveMergedRuns';
+import { useSeriesRuns } from './useLiveMergedRuns';
 import { useReleaseClock } from './useReleaseClock';
 import { closeNativeDialog, openNativeDialog } from '../library/libraryState';
 import { epAtMs } from '../schedule/scheduleHelpers';
 import { useQualityTracker } from './useQualityTracker';
+import { runDownloadBatches } from './downloadBatches';
 
 export interface SeriesOverviewViewProps {
   state: AppStateData;
@@ -173,7 +174,7 @@ export function SeriesOverviewView({
   } = useNavigation();
   const navigate = useNavigate();
   const { ask, reviewSheet } = useDownloadAsk();
-  const allLiveCards = useLiveMergedRuns();
+  const seriesCards = useSeriesRuns(series.tvdbId);
 
   const managed = isManaged(u);
   const trackerConfig = u ?? EMPTY_CONFIG;
@@ -245,11 +246,6 @@ export function SeriesOverviewView({
   useEffect(() => {
     qtRef.current = qt;
   }, [qt]);
-
-  const seriesCards = useMemo(
-    () => allLiveCards.filter((card) => card.tvdbId === series.tvdbId),
-    [allLiveCards, series.tvdbId],
-  );
 
   const cardMap = useMemo(() => {
     const map = new Map<number, MergedRunCard>();
@@ -688,19 +684,7 @@ export function SeriesOverviewView({
   ) => {
     setBusyAction(busyKey);
     setInlineError('');
-    const queued: number[] = [];
-    let refusal = '';
-    for (const [ids, opts] of asks) {
-      if (!ids.length) {
-        continue;
-      }
-      const res = await ask(ids, opts);
-      queued.push(...res.queued);
-      refusal = res.refusal;
-      if (refusal) {
-        break;
-      }
-    }
+    const { queued, refusal } = await runDownloadBatches(asks, ask);
     if (!mountedRef.current) {
       return;
     }

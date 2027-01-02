@@ -5,7 +5,6 @@ export {
   UnauthorizedError,
   buildSaveConfigBody,
   createHttpClient,
-  isMutationMethod,
   type ConfigSnapshot,
   type HttpClient,
   type HttpClientOptions,

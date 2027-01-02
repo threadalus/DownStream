@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import importlib
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -19,6 +18,7 @@ from downstream.downloader.core.engine.types import TrackList
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import sources, tracks
 from downstream.web import sync as sonarr_sync
+from tests.web.web_helpers import _reload_web
 
 FOUR_K_LADDER: dict[str, Any] = {
     "name": "4K-1080p",
@@ -44,15 +44,6 @@ HYBRID_LADDER: dict[str, Any] = {
         {"codec": "AVC", "range": "SDR", "min": 1080, "max": 1080},
     ],
 }
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    importlib.reload(sync_mod)
-    return importlib.reload(web_mod)
 
 
 def _sample_parts() -> list[dict[str, Any]]:
@@ -875,7 +866,7 @@ async def test_series_tracks_quality_ladder_and_season_pages(tmp_path: Path, mon
     }
     web_mod.write_config(cfg)
 
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     now = datetime.now(timezone.utc)
     past = (now - timedelta(days=3)).isoformat().replace("+00:00", "Z")

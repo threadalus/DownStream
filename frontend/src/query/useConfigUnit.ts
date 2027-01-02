@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryObserverResult, type UseMutationOptions } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { HttpError, type ConfigSnapshot, type HttpClient, type UiConfigPayload } from '../api/index';
+import type { unlessAskedAhead } from './client';
 import { queryKeys, uiConfigQueryOptions } from './keys';
 
 export interface ConfigUnitRuntime {
@@ -24,6 +25,7 @@ export type ConfigSaveInput = {
 
 export interface UseConfigUnitOptions<TDraft = undefined> {
   readonly enabled?: boolean;
+  readonly refetchOnMount?: ReturnType<typeof unlessAskedAhead>;
   readonly fromConfig?: (payload: UiConfigPayload) => TDraft;
 }
 
@@ -74,9 +76,9 @@ export function useSensitiveMutation<TData, TVariables>(
 
 export function useConfigUnit<TDraft = undefined>(runtime: ConfigUnitRuntime, options?: UseConfigUnitOptions<TDraft>): UseConfigUnitResult<TDraft> {
   const queryClient = useQueryClient();
-  const { enabled, fromConfig } = options ?? {};
+  const { enabled, fromConfig, refetchOnMount = 'always' } = options ?? {};
   const { data, isPending, isLoading, isFetching, error: loadError, refetch } = useQuery({
-    ...uiConfigQueryOptions(runtime.http), staleTime: 0, refetchOnMount: 'always', ...(enabled !== undefined ? { enabled } : {}),
+    ...uiConfigQueryOptions(runtime.http), staleTime: 0, refetchOnMount, ...(enabled !== undefined ? { enabled } : {}),
   });
 
   const [draftBox, setDraftBox] = useState<{ readonly value: TDraft } | null>(null);

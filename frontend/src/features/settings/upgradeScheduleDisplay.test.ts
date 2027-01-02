@@ -24,29 +24,29 @@ describe('UpgradeScheduleDisplay', () => {
 
   it('omits the year when both checks are in the same year as today', () => {
     vi.stubEnv('TZ', 'UTC');
-    vi.useFakeTimers({ now: new Date('2026-06-01T12:00:00Z') });
+    vi.useFakeTimers({ now: new Date('2026-08-01T12:00:00Z') });
 
     const schedule = {
       checked: '2026-05-01T14:00:00Z',
-      next: '2026-06-01T14:00:00Z',
+      next: '2026-08-01T14:00:00Z',
       due: false,
       timezone: 'UTC',
     };
 
     expect(UpgradeScheduleDisplay.lastCheck(schedule)).toBe('1 May, 14:00');
-    expect(UpgradeScheduleDisplay.nextCheck(schedule)).toBe('1 June, 14:00');
+    expect(UpgradeScheduleDisplay.nextCheck(schedule)).toBe('1 Aug, 14:00');
   });
 
   it('formats every stamp in the schedule time zone', () => {
     vi.stubEnv('TZ', 'UTC');
-    vi.useFakeTimers({ now: new Date('2026-06-01T12:00:00Z') });
+    vi.useFakeTimers({ now: new Date('2026-08-01T12:00:00Z') });
 
-    const at = '2026-06-01T03:10:00Z';
+    const at = '2026-08-01T03:10:00Z';
     expect(
       UpgradeScheduleDisplay.stamp(at, 'Australia/Melbourne', null),
-    ).toBe('1 June, 13:10');
+    ).toBe('1 Aug, 13:10');
     expect(
       UpgradeScheduleDisplay.stamp(at, 'UTC', null),
-    ).toBe('1 June, 03:10');
+    ).toBe('1 Aug, 03:10');
   });
 });
