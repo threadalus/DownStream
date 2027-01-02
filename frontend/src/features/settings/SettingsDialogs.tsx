@@ -20,8 +20,6 @@ import {
   type WorkerEntry,
 } from './types';
 
-/* ---------- Worker Sheet ---------- */
-
 export interface WorkerSheetProps {
   open: boolean;
   index: number;
@@ -350,8 +348,6 @@ export function WorkerSheet({ open, ...rest }: WorkerSheetProps) {
   return <WorkerSheetContent {...rest} />;
 }
 
-/* ---------- Instant Updates Sheet ---------- */
-
 export interface InstantUpdatesSheetProps {
   open: boolean;
   onClose: () => void;
@@ -400,8 +396,6 @@ export function InstantUpdatesSheet({ open, ...rest }: InstantUpdatesSheetProps)
   }
   return <InstantUpdatesSheetContent {...rest} />;
 }
-
-/* ---------- Change Password Sheet ---------- */
 
 export interface ChangePasswordSheetProps {
   open: boolean;
@@ -466,8 +460,6 @@ export function ChangePasswordSheet({ open, ...rest }: ChangePasswordSheetProps)
   }
   return <ChangePasswordSheetContent {...rest} />;
 }
-
-/* ---------- New API Key Sheet ---------- */
 
 export interface NewApiKeySheetProps {
   open: boolean;
@@ -566,8 +558,6 @@ export function NewApiKeySheet({ open, ...rest }: NewApiKeySheetProps) {
   return <NewApiKeySheetContent {...rest} />;
 }
 
-/* ---------- Download Backup Sheet ---------- */
-
 export interface DownloadBackupSheetProps {
   open: boolean;
   onClose: () => void;
@@ -643,8 +633,6 @@ export function DownloadBackupSheet({ open, ...rest }: DownloadBackupSheetProps)
   }
   return <DownloadBackupSheetContent {...rest} />;
 }
-
-/* ---------- Restore Backup Sheet ---------- */
 
 export interface RestoreBackupSheetProps {
   open: boolean;
@@ -824,8 +812,6 @@ export function RestoreBackupSheet({ open, ...rest }: RestoreBackupSheetProps) {
   }
   return <RestoreBackupSheetContent {...rest} />;
 }
-
-/* ---------- What's New Sheet ---------- */
 
 export interface ChangelogRelease {
   version: string;

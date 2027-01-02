@@ -1,11 +1,4 @@
-"""Regression tests: no locked file handles or leaked worker threads after a batch ends.
-
-Covers the WinError 32 family: a racer leaked past a no-wait shutdown must never hold
-(or reopen) its .!dev handle once the batch is over, even after the process-global
-cancel flag is cleared for the next track. On Windows the unlink assertions fail
-outright if a handle is still open; on POSIX the thread accounting catches the
-same leak.
-"""
+"""No leaked worker threads or locked ``.!dev`` handles after a cancelled or failed batch (WinError 32)."""
 
 from __future__ import annotations
 
@@ -109,8 +102,7 @@ def assert_drained_and_unlocked(out_dir: Path, baseline: int) -> None:
 
 
 def test_failed_batch_frees_handles_even_after_flag_clear(server: _Server, tmp_path: Path) -> None:
-    """Stall fault fails the batch; clearing DOWNLOAD_CANCELLED (as dl.py does for the
-    next track) must not resurrect the leaked racer's retry loop."""
+    """Clearing DOWNLOAD_CANCELLED after a stall must not resurrect a leaked racer."""
     baseline = pool_threads()
     host, port = str(server.server_address[0]), int(server.server_address[1])
     urls = [f"http://{host}:{port}/stall/0"] + [f"http://{host}:{port}/ok/{i}" for i in range(1, 4)]
@@ -125,8 +117,7 @@ def test_failed_batch_frees_handles_even_after_flag_clear(server: _Server, tmp_p
 
 
 def test_external_cancel_frees_handles(server: _Server, tmp_path: Path) -> None:
-    """DOWNLOAD_CANCELLED set mid-stream (sibling-track failure / SIGINT path): the batch
-    must raise DownloadCancelled and wind down without leaving locked handles or live workers."""
+    """Mid-batch DOWNLOAD_CANCELLED must raise DownloadCancelled and drain workers."""
     baseline = pool_threads()
     host, port = str(server.server_address[0]), int(server.server_address[1])
     urls = [f"http://{host}:{port}/slow/{i}" for i in range(4)]
