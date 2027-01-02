@@ -71,7 +71,6 @@ export function CatchUpScreen() {
   const [result, setResult] = useState('');
 
   const mountedRef = useRef(true);
-  const isMounted = () => mountedRef.current;
   const askedRef = useRef(0);
   const endedRef = useRef(0);
   const goingRef = useRef<Set<number>>(new Set());
@@ -277,18 +276,16 @@ export function CatchUpScreen() {
     let no = '';
     let invalidCount = 0;
 
+    // Leaving the screen doesn't cancel a confirmed download. Only the updates to the screen stop.
     try {
       const mine = ++askedRef.current;
       await runtime.queryClient.cancelQueries({ queryKey, exact: true });
-      if (!isMounted()) return;
       const current = await verify.mutateAsync();
-      if (!isMounted()) return;
       const missing = new Set(current.items.map((item) => item.episodeId));
       const selectedIds = episodeIds.filter((id) => missing.has(id) && !ran.has(id) && !sentRef.current.has(id));
       const checked = selectedIds.length
         ? await check.mutateAsync(selectedIds)
         : { episodeIds: [] };
-      if (!isMounted()) return;
       const valid = checked.episodeIds;
       invalidCount = episodeIds.length - valid.length;
       if (mine === askedRef.current) {
@@ -300,7 +297,6 @@ export function CatchUpScreen() {
       const body: DownloadPreviewBody = { episodeIds: valid };
       const groups = !valid.length ? [] : hasProfileLadder ? await reviewDownload(body) : [body];
       for (const group of groups) {
-        if (!mountedRef.current) return;
         if (group.episodeIds.some((id) => ran.has(Number(id)) || sentRef.current.has(Number(id)))) {
           throw new Error('The selection changed. Review the missing episodes again.');
         }
