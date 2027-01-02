@@ -5,8 +5,6 @@ from .extract import (
     first_number,
     first_text,
     format_duration,
-    format_names,
-    year_from_value,
 )
 from .lyrics import cues_to_lrc, cues_to_srt, lrc_stamp, lrc_to_cues
 from .renderer import MusicRenderer
@@ -23,9 +21,7 @@ __all__ = (
     "first_number",
     "first_text",
     "format_duration",
-    "format_names",
     "lrc_stamp",
     "lrc_to_cues",
     "write_music_metadata",
-    "year_from_value",
 )

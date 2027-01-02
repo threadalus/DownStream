@@ -53,17 +53,6 @@ class EnginePaths:
             prds=root / "prds",
         )
 
-    def as_dict(self) -> dict[str, Path]:
-        return {
-            "config": self.config,
-            "cookies": self.cookies,
-            "cache": self.cache,
-            "temp": self.temp,
-            "downloads": self.downloads,
-            "wvds": self.wvds,
-            "prds": self.prds,
-        }
-
 
 @dataclass(frozen=True)
 class ServiceCatalogue:
