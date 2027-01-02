@@ -4256,7 +4256,8 @@ def save_runs(web, cards):
 
 def live_stream_app(tmp_path, monkeypatch):
     """The app set up, and /api/runs/live's half-second ticks shortened to 5 ms: each one is counted, so a test
-    measures the stream's own clock (re-check every 10 ticks, keep-alive after 30) without waiting for it."""
+    measures the stream's own clock (re-check every 10 ticks, keep-alive after 30) without waiting for it. The clock is
+    shared and runs on while a re-check is made, so a stream that ends at one ends before the next, 20 ticks on."""
     web = reloaded_web(tmp_path, monkeypatch)
     auth = {"password": "synth-hash", "secret": "synth-signing"}
     web.write_config({**web.read_config(), "auth": auth})
@@ -4299,7 +4300,7 @@ def test_the_live_stream_ends_when_its_session_logs_out(tmp_path, monkeypatch):
 
     status, first, logout, ticks_after = asyncio.run(go())
     assert (status, first, logout) == (200, b"data: []\n\n", 200)
-    assert ticks_after <= 10  # within one re-check (5 s): the logged-out cookie gets nothing more
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check (5 s): the logged-out cookie gets nothing more
 
 
 def test_the_live_stream_ends_when_its_session_expires(tmp_path, monkeypatch):
@@ -4325,7 +4326,7 @@ def test_the_live_stream_ends_when_its_session_expires(tmp_path, monkeypatch):
 
     status, first, ticks_after = asyncio.run(go())
     assert (status, first) == (200, b"data: []\n\n")
-    assert ticks_after <= 10  # within one re-check of the session's end
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check of the session's end
 
 
 def test_the_live_stream_ends_when_the_password_is_taken_out_of_the_config(tmp_path, monkeypatch):
@@ -4347,7 +4348,7 @@ def test_the_live_stream_ends_when_the_password_is_taken_out_of_the_config(tmp_p
 
     status, first, ticks_after = asyncio.run(go())
     assert (status, first) == (200, b"data: []\n\n")
-    assert ticks_after <= 10  # within one re-check: the session's signature alone lets nothing in
+    assert ticks_after < 2 * web.LIVE_RECHECK  # within one re-check: the session's signature alone lets nothing in
 
 
 def test_a_header_passed_through_before_proxy_sign_in_was_on_does_not_keep_the_live_stream_open(tmp_path, monkeypatch):
@@ -4372,7 +4373,9 @@ def test_a_header_passed_through_before_proxy_sign_in_was_on_does_not_keep_the_l
 
     status, first, logout, ticks_after = asyncio.run(go())
     assert (status, first, logout) == (200, b"data: []\n\n", 200)
-    assert ticks_after <= 10  # the proxy never vouched for that header: the logged-out cookie was all it had
+    assert (
+        ticks_after < 2 * web.LIVE_RECHECK
+    )  # the proxy never vouched for that header: the logged-out cookie was all it had
 
 
 def test_the_live_stream_reads_the_config_off_the_event_loop(tmp_path, monkeypatch):
