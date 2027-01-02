@@ -192,7 +192,7 @@ def service_with(title: str, session: FakeSession) -> NINE:
     service.config = CONFIG
     service.session = session
     service._chapters = {}
-    service._license_urls = {}
+    service._title_license_urls = {}
     service._policy_key = None
     return service
 
@@ -556,7 +556,7 @@ def test_get_tracks_uses_brightcove_playback_and_adds_captions() -> None:
     assert tracks.subtitles[0].url == "https://media.example.test/captions.vtt"
     assert tracks.subtitles[0].codec.name == "WebVTT"
     assert tracks.subtitles[0].cc is True
-    assert service._license_urls == {
+    assert service._title_license_urls["6405468467112"] == {
         "com.widevine.alpha": "https://license.example.test/widevine",
         "com.microsoft.playready": "https://license.example.test/playready",
     }
@@ -688,7 +688,7 @@ def test_get_tracks_prefers_an_https_source_with_the_most_key_systems() -> None:
         service.get_tracks(SimpleNamespace(data={"brightcove_id": "6405468467112"}, language=Language.get("en-AU")))
 
     from_url.assert_called_once_with(url="https://media.example.test/both.mpd", session=session)
-    assert set(service._license_urls) == {"com.widevine.alpha", "com.microsoft.playready"}
+    assert set(service._title_license_urls["6405468467112"]) == {"com.widevine.alpha", "com.microsoft.playready"}
 
 
 def test_get_tracks_rejects_non_https_provider_urls() -> None:
@@ -722,13 +722,16 @@ def test_drm_hooks_send_the_challenge_to_the_matching_endpoint() -> None:
         }
     )
     service = service_with("https://www.9now.com.au/chances/season-1/episode-1", session)
-    service._license_urls = {
-        "com.widevine.alpha": widevine_url,
-        "com.microsoft.playready": playready_url,
+    title = SimpleNamespace(data={"brightcove_id": "6405468467112"})
+    service._title_license_urls = {
+        "6405468467112": {
+            "com.widevine.alpha": widevine_url,
+            "com.microsoft.playready": playready_url,
+        }
     }
 
-    widevine = service.get_widevine_license(challenge=b"widevine-challenge", title=None, track=None)
-    playready = service.get_playready_license(challenge=b"playready-challenge", title=None, track=None)
+    widevine = service.get_widevine_license(challenge=b"widevine-challenge", title=title, track=None)
+    playready = service.get_playready_license(challenge=b"playready-challenge", title=title, track=None)
 
     assert widevine == b"widevine-response"
     assert playready == b"playready-response"

@@ -193,8 +193,6 @@ def make_service(
     service.title = title
     service.title_path = title_path
     service.episode_id = episode_id
-    service._widevine_license_url = None
-    service._playready_license_url = None
     service.drm_system = "widevine"
     service._auth_api_key = "public-api-key"
     service._auth_token = jwt()
@@ -1607,9 +1605,12 @@ def test_get_tracks_keeps_the_widevine_licence_address_for_the_licence_request(
 
 def test_get_widevine_license_posts_the_challenge() -> None:
     service = make_service(b"license")
-    service._widevine_license_url = "https://media.example/license?ticket=opaque"
+    title = type("Title", (), {"id": "MTYS05-006"})()
+    service._license_urls_by_title = {
+        "MTYS05-006": {"widevine": "https://media.example/license?ticket=opaque", "playready": None}
+    }
 
-    assert service.get_widevine_license(challenge=b"challenge", title=object(), track=object()) == b"license"
+    assert service.get_widevine_license(challenge=b"challenge", title=title, track=object()) == b"license"
     assert service.session.calls == [
         (
             "https://media.example/license?ticket=opaque",
@@ -1627,10 +1628,13 @@ def test_get_widevine_license_error_does_not_carry_the_ticket_address() -> None:
             raise HTTPError("403 Client Error for url: https://media.example/license?ticket=private-marker")
 
     service = make_service(TicketErrorResponse(b"", status_code=403))
-    service._widevine_license_url = "https://media.example/license?ticket=private-marker"
+    title = type("Title", (), {"id": "MTYS05-006"})()
+    service._license_urls_by_title = {
+        "MTYS05-006": {"widevine": "https://media.example/license?ticket=private-marker", "playready": None}
+    }
 
     with pytest.raises(HTTPError, match="HTTP 403") as raised:
-        service.get_widevine_license(challenge=b"challenge", title=object(), track=object())
+        service.get_widevine_license(challenge=b"challenge", title=title, track=object())
 
     assert "private-marker" not in str(raised.value)
     assert raised.value.__cause__ is None
@@ -1644,10 +1648,13 @@ def test_get_widevine_license_request_failure_does_not_carry_the_ticket_address(
 
     service = make_service()
     service.session = RetryExhaustedSession()  # type: ignore[assignment]
-    service._widevine_license_url = "https://media.example/license?ticket=private-marker"
+    title = type("Title", (), {"id": "MTYS05-006"})()
+    service._license_urls_by_title = {
+        "MTYS05-006": {"widevine": "https://media.example/license?ticket=private-marker", "playready": None}
+    }
 
     with pytest.raises(ProviderUnavailableError, match="HTTP 503") as raised:
-        service.get_widevine_license(challenge=b"challenge", title=object(), track=object())
+        service.get_widevine_license(challenge=b"challenge", title=title, track=object())
 
     assert "private-marker" not in str(raised.value)
     assert raised.value.__cause__ is None
@@ -1700,15 +1707,13 @@ def test_get_tracks_keeps_both_licence_addresses_from_the_dual_source(
     service, manifests = tracks_for(monkeypatch, dual_playback(), drm_system)
 
     assert manifests == ["https://media.example/com.widevine.alpha-com.microsoft.playready.mpd"]
-    assert service._widevine_license_url == WV_URL
-    assert service._playready_license_url == PR_URL
+    assert service._license_urls_by_title["MTYS05-006"] == {"widevine": WV_URL, "playready": PR_URL}
 
 
 def test_get_tracks_playready_only_source_leaves_widevine_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     service, _ = tracks_for(monkeypatch, dual_playback(drm_only="com.microsoft.playready"), "playready")
 
-    assert service._widevine_license_url is None
-    assert service._playready_license_url == PR_URL
+    assert service._license_urls_by_title["MTYS05-006"] == {"widevine": None, "playready": PR_URL}
 
 
 def test_get_tracks_widevine_cdm_still_rejects_a_source_without_widevine(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1725,9 +1730,10 @@ def test_get_playready_license_posts_the_soap_challenge() -> None:
         b"</AcquireLicenseResult></AcquireLicenseResponse></soap:Body></soap:Envelope>"
     )
     service = make_service(soap_reply)
-    service._playready_license_url = PR_URL
+    title = type("Title", (), {"id": "MTYS05-006"})()
+    service._license_urls_by_title = {"MTYS05-006": {"widevine": None, "playready": PR_URL}}
 
-    returned = service.get_playready_license(challenge=b"<soap/>", title=object(), track=object())
+    returned = service.get_playready_license(challenge=b"<soap/>", title=title, track=object())
     assert returned == soap_reply
     import xml.etree.ElementTree as ET
 
@@ -1747,8 +1753,6 @@ def test_get_playready_license_posts_the_soap_challenge() -> None:
 def test_get_playready_license_prefers_per_title_url_and_keeps_tracks_clean(monkeypatch: pytest.MonkeyPatch) -> None:
     service, _ = tracks_for(monkeypatch, dual_playback(), "playready")
     title_a = type("Title", (), {"id": "MTYS05-006", "data": {}})()
-    # Overwrite the single-slot fallback with another title's URL; per-title lookup must still win.
-    service._playready_license_url = "https://media.example/license/playready?ticket=other-title"
     service.session = FakeSession(FakeResponse(b"<license-a/>"))
 
     assert service.get_playready_license(challenge=b"<soap/>", title=title_a, track=object()) == b"<license-a/>"
@@ -1766,10 +1770,11 @@ def test_get_playready_license_without_an_address_fails() -> None:
 
 def test_get_playready_license_rejects_an_empty_reply_without_the_address() -> None:
     service = make_service(b"")
-    service._playready_license_url = PR_URL
+    title = type("Title", (), {"id": "MTYS05-006"})()
+    service._license_urls_by_title = {"MTYS05-006": {"widevine": None, "playready": PR_URL}}
 
     with pytest.raises(HTTPError, match="empty PlayReady licence") as raised:
-        service.get_playready_license(challenge=b"x", title=object(), track=object())
+        service.get_playready_license(challenge=b"x", title=title, track=object())
 
     assert "pr-secret" not in str(raised.value)
 
@@ -1780,10 +1785,11 @@ def test_get_playready_license_error_does_not_carry_the_address() -> None:
             raise HTTPError(f"403 for url: {PR_URL}")
 
     service = make_service(TicketErrorResponse(b"", status_code=403))
-    service._playready_license_url = PR_URL
+    title = type("Title", (), {"id": "MTYS05-006"})()
+    service._license_urls_by_title = {"MTYS05-006": {"widevine": None, "playready": PR_URL}}
 
     with pytest.raises(HTTPError, match="HTTP 403") as raised:
-        service.get_playready_license(challenge=b"x", title=object(), track=object())
+        service.get_playready_license(challenge=b"x", title=title, track=object())
 
     assert "pr-secret" not in str(raised.value)
 
@@ -1798,10 +1804,11 @@ def test_get_playready_license_transport_failure_does_not_carry_the_address() ->
 
     service = make_service()
     service.session = FailingPost()  # type: ignore[assignment]
-    service._playready_license_url = PR_URL
+    title = type("Title", (), {"id": "MTYS05-006"})()
+    service._license_urls_by_title = {"MTYS05-006": {"widevine": None, "playready": PR_URL}}
 
     with pytest.raises(ProviderUnavailableError, match="RetryError") as raised:
-        service.get_playready_license(challenge=b"x", title=object(), track=object())
+        service.get_playready_license(challenge=b"x", title=title, track=object())
 
     assert "pr-secret" not in str(raised.value)
     assert raised.value.__cause__ is None
@@ -1813,7 +1820,7 @@ def test_get_playready_license_transport_failure_does_not_carry_the_address() ->
 
     service.session = ProxyFailingPost()  # type: ignore[assignment]
     with pytest.raises(ProviderTransportError, match="ProxyError") as proxy_raised:
-        service.get_playready_license(challenge=b"x", title=object(), track=object())
+        service.get_playready_license(challenge=b"x", title=title, track=object())
 
     assert "pr-secret" not in str(proxy_raised.value)
 

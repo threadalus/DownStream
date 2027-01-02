@@ -119,9 +119,6 @@ def video(tmp_path: Path) -> Path:
     return path
 
 
-# configuration
-
-
 def test_nfo_config_is_off_by_default() -> None:
     assert Config().nfo == {"enabled": False, "tvshow_nfo": False, "artwork": False}
     assert Config(nfo={"artwork": True}).nfo == {"enabled": False, "tvshow_nfo": False, "artwork": True}
@@ -139,9 +136,6 @@ def test_disabled_settings_write_nothing(video: Path, server: ImageServer) -> No
     assert write_sidecars(video, title, {"tmdb": 1}, off, "replace", LOG) == []
     assert sorted(p.name for p in video.parent.iterdir()) == [video.name]
     assert server.requests == []
-
-
-# XML
 
 
 def test_movie_nfo_is_utf8_xml_with_escaped_text_and_ids(video: Path) -> None:
@@ -267,9 +261,6 @@ def test_a_staged_sidecar_is_noted_before_it_is_written(video: Path, monkeypatch
     monkeypatch.setattr(nfo, "note_staged", lambda path: sizes.append(os.path.getsize(path)))
     write_sidecars(video, movie(), {}, {"enabled": True}, "replace", LOG)
     assert sizes == [0]
-
-
-# artwork
 
 
 def test_artwork_is_saved_beside_the_video_and_the_show(tmp_path: Path, server: ImageServer) -> None:
@@ -405,9 +396,6 @@ def test_a_refused_poster_logs_a_redacted_warning_and_keeps_the_nfo(
     assert write_sidecars(video, movie(cover_url=url), {}, ON, "replace", LOG) == [video.with_suffix(".nfo")]
     assert "Skipped poster for Movie.2026.1080p.mkv: artwork is text/html, not an image" in caplog.text
     assert "secret123" not in caplog.text and "127.0.0.1" not in caplog.text
-
-
-# failures never fail the download
 
 
 def test_a_write_or_network_failure_only_warns(

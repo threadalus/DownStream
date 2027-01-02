@@ -36,7 +36,7 @@ log = logging.getLogger("subtitle")
 Codec = Subtitle.Codec
 
 # SubtitleEdit (and the cross-platform seconv port) /convert format names.
-# Shared by SubtitleEditBackend, strip_hearing_impaired and reverse_rtl so the map lives once.
+# Shared by SubtitleEditBackend and strip_hearing_impaired so the map lives once.
 SUBTITLE_EDIT_FORMATS: dict[Codec, str] = {
     Codec.SubRip: "subrip",
     Codec.SubStationAlpha: "substationalpha",
@@ -81,7 +81,6 @@ def subtitleedit_args(
     output_folder: Path | None = None,
     convert_colors: bool = False,
     remove_hi: bool = False,
-    reverse_rtl: bool = False,
 ) -> list[str]:
     """
     Assemble a SubtitleEdit batch-convert command in 5.x (seconv ``--flags``) or 4.x
@@ -89,7 +88,7 @@ def subtitleedit_args(
 
     Both name the output ``<input-stem>.<format-ext>``. ``output_folder`` steers placement
     (a bare ``--output-filename`` resolves against the cwd, not the input dir). Overwrite is
-    always set so re-runs and in-place transforms (SDH/RTL) do not fail on an existing file.
+    always set so re-runs and in-place transforms (SDH) do not fail on an existing file.
     """
     if not is_seconv(binary):
         args = [str(binary), "/convert", str(src), fmt, "/encoding:utf8", "/overwrite"]
@@ -99,8 +98,6 @@ def subtitleedit_args(
             args.append("/ConvertColorsToDialog")
         if remove_hi:
             args.append("/RemoveTextForHI")
-        if reverse_rtl:
-            args.append("/ReverseRtlStartEnd")
         return args
 
     args = [str(binary), str(src), fmt, "--encoding:utf-8", "--overwrite"]
@@ -110,8 +107,6 @@ def subtitleedit_args(
         args.append("--convert-colors-to-dialog")
     if remove_hi:
         args.append("--remove-text-for-hi")
-    if reverse_rtl:
-        args.append("--reverse-rtl-start-end")
     return args
 
 
@@ -413,14 +408,12 @@ def style_substation(path: Path, style: pysubs2.SSAStyle, video_size: tuple[int,
 
 
 def finalize(sub: Subtitle, target: Codec, out: Path) -> Path:
-    """Swap the track onto the converted file and fire the OnConverted callback."""
+    """Swap the track onto the converted file."""
     original = sub.path
     if original and original.exists() and original != out:
         original.unlink()
     sub.path = out
     sub.codec = target
-    if callable(sub.OnConverted):
-        sub.OnConverted(target)
     return out
 
 

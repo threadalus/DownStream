@@ -5,44 +5,7 @@ from requests.adapters import HTTPAdapter
 
 
 class SSLCiphers(HTTPAdapter):
-    """
-    Custom HTTP Adapter to change the TLS Cipher set and security requirements.
-
-    You can optionally give a Security Level. Always use a level above 0. The list of
-    Security Levels and their security is below. Usually the default is 2.
-    Do not set the Security level with @SECLEVEL in the cipher list.
-
-    Level 0:
-        Everything is permitted. This retains compatibility with previous versions of OpenSSL.
-
-    Level 1:
-        The security level corresponds to a minimum of 80 bits of security. Any parameters
-        offering below 80 bits of security are excluded. As a result RSA, DSA and DH keys
-        shorter than 1024 bits and ECC keys shorter than 160 bits are prohibited. All export
-        cipher suites are prohibited since they all offer less than 80 bits of security. SSL
-        version 2 is prohibited. Any cipher suite using MD5 for the MAC is also prohibited.
-
-    Level 2:
-        Security level set to 112 bits of security. As a result RSA, DSA and DH keys shorter
-        than 2048 bits and ECC keys shorter than 224 bits are prohibited. In addition to the
-        level 1 exclusions any cipher suite using RC4 is also prohibited. SSL version 3 is
-        also not allowed. Compression is disabled.
-
-    Level 3:
-        Security level set to 128 bits of security. As a result RSA, DSA and DH keys shorter
-        than 3072 bits and ECC keys shorter than 256 bits are prohibited. In addition to the
-        level 2 exclusions cipher suites not offering forward secrecy are prohibited. TLS
-        versions below 1.1 are not permitted. Session tickets are disabled.
-
-    Level 4:
-        Security level set to 192 bits of security. As a result RSA, DSA and DH keys shorter
-        than 7680 bits and ECC keys shorter than 384 bits are prohibited. Cipher suites using
-        SHA1 for the MAC are prohibited. TLS versions below 1.2 are not permitted.
-
-    Level 5:
-        Security level set to 256 bits of security. As a result RSA, DSA and DH keys shorter
-        than 15360 bits and ECC keys shorter than 512 bits are prohibited.
-    """
+    """HTTP Adapter that sets the TLS cipher list and OpenSSL security level."""
 
     __attrs__ = [*HTTPAdapter.__attrs__, "_ssl_context"]
 

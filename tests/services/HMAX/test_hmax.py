@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import traceback
 from collections.abc import Callable
 from http import HTTPStatus
@@ -113,6 +114,8 @@ def service_with(title: str, session: FakeSession) -> HMAX:
     service.drm_system = "widevine"
     service.playready_security_level = "sl2000"
     service._api_headers = {}
+    service._auth_lock = threading.RLock()
+    service._license_url_lock = threading.Lock()
     return service
 
 
@@ -1436,6 +1439,8 @@ def search_service(session: FakeSession, title: str = "the last of us") -> HMAX:
     service.drm_system = "widevine"
     service.playready_security_level = "sl2000"
     service._api_headers = {"Authorization": "Bearer session-token", "x-wbd-session-state": "state"}
+    service._auth_lock = threading.RLock()
+    service._license_url_lock = threading.Lock()
     return service
 
 
@@ -2190,7 +2195,7 @@ def test_authenticated_request_uses_send_time_paired_mode_for_rejection() -> Non
     service._paired = False
     service._api_headers = {"Authorization": "Bearer initial"}
 
-    real_lock = service._get_auth_lock()
+    real_lock = service._auth_lock
     exits = 0
 
     class FlipAfterFirstLock:

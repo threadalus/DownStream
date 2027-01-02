@@ -252,12 +252,6 @@ class MslClient:
         key = require_object(json.loads(cipher.decrypt(encrypted)), label)
         return decode_urlsafe(require_string(key.get("k"), label))
 
-    def _get_lock(self) -> threading.RLock:
-        lock = self.__dict__.get("_lock")
-        if lock is None:
-            lock = self.__dict__.setdefault("_lock", threading.RLock())
-        return lock
-
     def request(
         self,
         endpoint: str,
@@ -342,7 +336,7 @@ class MslClient:
         return self._parse_response_parts(response.text)
 
     def _create_message(self, application_data: JsonObject, user_auth: JsonObject | None) -> str:
-        with self._get_lock():
+        with self._lock:
             self.message_id += 1
             message_id = self.message_id
             header_envelope = self._encrypt(
@@ -379,7 +373,7 @@ class MslClient:
         ]
 
     def _parse_response_parts(self, message: str) -> tuple[JsonObject, JsonObject | None, object]:
-        with self._get_lock():
+        with self._lock:
             self.last_common = None
         objects = decode_objects(message)
         if not objects:
@@ -430,7 +424,7 @@ class MslClient:
         raw_common = body.get("common")
         common = raw_common if isinstance(raw_common, dict) else None
         if common is not None:
-            with self._get_lock():
+            with self._lock:
                 self.last_common = common
         # Android-app endpoints (e.g. VerifyLogin) return their payload
         # unwrapped; web/cadmium endpoints wrap it in a "result" key.

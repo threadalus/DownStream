@@ -126,17 +126,11 @@ class ATVP(Service):
 
     @property
     def _held_account_headers(self) -> dict[str, str] | None:
-        local = self.__dict__.get("_held_account_headers_local")
-        if local is None:
-            local = self.__dict__.setdefault("_held_account_headers_local", threading.local())
-        return cast(dict[str, str] | None, getattr(local, "headers", None))
+        return cast(dict[str, str] | None, getattr(self._held_account_headers_local, "headers", None))
 
     @_held_account_headers.setter
     def _held_account_headers(self, value: dict[str, str] | None) -> None:
-        local = self.__dict__.get("_held_account_headers_local")
-        if local is None:
-            local = self.__dict__.setdefault("_held_account_headers_local", threading.local())
-        local.headers = value
+        self._held_account_headers_local.headers = value
 
     @classmethod
     def parse_title(cls, title: str) -> str:

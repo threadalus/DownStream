@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -120,6 +121,7 @@ def service_with(session: FakeSession | requests.Session) -> ATVP:
     service._playback = {}
     service._developer_token = "developer"
     service._user_token = "user"
+    service._held_account_headers_local = threading.local()
     return service
 
 

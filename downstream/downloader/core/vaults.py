@@ -268,7 +268,7 @@ class Vaults:
         if found and key and self.is_flagged(kid, key):
             found = False
             if self.first((vault.name, kid, key), self.warned):
-                log.warning(f"{key} from {vault.name} is flagged bad, skipping")
+                log.warning(f"A content key from {vault.name} is flagged bad, skipping")
         if dl:
             dl.log_vault_query(
                 vault.name,
@@ -412,7 +412,7 @@ class Vaults:
                 if store and (new == key or not self.held_locally(kid, new)):
                     self.licensed({kid: new})
             elif new == key and source is sources.get(kid):
-                raise ValueError(f"{key} from {sources[kid].name} was bad and no other source has the key")
+                raise ValueError(f"A content key from {sources[kid].name} was bad and no other source has the key")
 
     def _write(self, write: Any) -> None:
         """Queue a vault write on the one writer thread, so a track does not wait on it and writes keep their order."""

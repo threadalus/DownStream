@@ -375,9 +375,9 @@ class ContentKeyResolver:
                     if kid not in kids:
                         continue
                     if retry:
-                        self.log.warning(f"{key} from {kids[kid].name} was bad, trying other vaults")
+                        self.log.warning(f"A content key from {kids[kid].name} was bad, trying other vaults")
                     else:
-                        self.log.debug(f"{key} from {kids[kid].name} was bad")
+                        self.log.debug(f"A content key from {kids[kid].name} was bad")
                     self.vaults.flag_bad_key(kid, key)
                 if not retry:
                     if local:

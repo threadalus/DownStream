@@ -206,9 +206,9 @@ async def test_graceful_shutdown_closes_sessions_before_disconnecting_tunnels(
     import requests
     from aiohttp import web
 
-    from downstream.downloader.commands.serve import _install_session_store
     from downstream.downloader.core import tunnel
     from downstream.downloader.core.api.routes import setup_routes
+    from downstream.downloader.core.server_runtime import install_session_store
 
     monkeypatch.setattr(tunnel, "is_public_ip", lambda _address: True)
     monkeypatch.setattr(tunnel, "dialled_itself", lambda _writer: False)
@@ -232,7 +232,7 @@ async def test_graceful_shutdown_closes_sessions_before_disconnecting_tunnels(
     target_port = target.server_address[1]
 
     app = web.Application()
-    _install_session_store(app)
+    install_session_store(app)
     setup_routes(app, remote_only=True)
     runner = web.AppRunner(app)
     await runner.setup()

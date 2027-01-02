@@ -1,7 +1,7 @@
-"""Unified aiohttp app wiring the web UI and Downloader REST APIs in one process.
+"""Unified aiohttp app for DownStream's web UI plus external REST APIs.
 
-Adapter over :class:`downstream.downloader.core.server_runtime.ServerRuntime`; see that module
-for route families, sub-app mounting, auth middleware, and lifecycle details.
+Mounts sibling sub-apps and dispatches route families on a thin root app; see
+``downstream.downloader.core.server_runtime`` for auth, reload, and CDM wiring.
 """
 
 from __future__ import annotations
@@ -265,6 +265,7 @@ def create_app(
         "remote_only": runtime.remote_only,
     }
 
+    # Root-level UI routes first so exact paths like GET /api/session beat /api/session/* sub-apps.
     for route in root.add_routes(list(ui_routes)):
         route_families[route.resource] = "ui"
 

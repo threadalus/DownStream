@@ -361,14 +361,6 @@ def test_log_vault_query_accepts_message_override(debug_log: Path):
     assert e["vault"] == "local"
 
 
-def test_log_service_call_accepts_message_override(debug_log: Path):
-    get_debug_logger().log_service_call("POST", "https://api.example/x", message="license", status=200)
-    e = find(read_entries(debug_log), "service_call")
-    assert e["message"] == "license"
-    assert e["request"]["method"] == "POST"
-    assert e["request"]["status"] == 200
-
-
 def test_log_tool_run_success_is_debug(debug_log: Path):
     log_tool_run("ffmpeg concat", "ffmpeg", 0, duration_ms=12.3, segments=5)
     e = find(read_entries(debug_log), "tool_run")

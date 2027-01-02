@@ -171,13 +171,17 @@ def test_quiet_mutes_a_remote_error_the_caller_reports(caplog):
 def test_an_unreachable_server_list_logs_one_warning(monkeypatch, caplog):
     class Down:
         def get(self, endpoint):
-            raise remote_service.RemoteError("Could not connect to remote server at http://srv", "CONNECT")
+            raise remote_service.RemoteError(
+                "Could not connect to remote server at http://user:secret@srv/?token=abc", "CONNECT"
+            )
 
     monkeypatch.setattr(remote_service, "remote_client", lambda name: Down())
     monkeypatch.setattr(remote_service, "_remote_lists", {})
 
     assert remote_service.remote_service_list("down") is None
-    assert [r.levelname for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == ["WARNING"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+    assert len(warnings) == 1
+    assert "secret" not in warnings[0] and "token=abc" not in warnings[0]
 
 
 def test_a_relayed_login_keeps_its_qr_code_until_the_login_ends(monkeypatch):
