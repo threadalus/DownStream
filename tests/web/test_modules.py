@@ -19,7 +19,6 @@ from downstream.downloader.core.engine import (
     RelayServices,
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import cdm as _cdm
 from downstream.web.cdm import (
     CdmError,
     NO_CDM,
@@ -41,24 +40,6 @@ from downstream.web.files import (
     write_atomic,
 )
 import time
-
-
-def _bind_cdm_test_api() -> None:
-    live = lambda y, w, p, **kw: _cdm.state_from_snapshot(_cdm.snapshot_config(y), w, p, **kw)
-    _cdm.state = lambda y, w, p, **kw: live(y, w, p, **kw)[0]
-    _cdm.state_with_secrets = live
-    _cdm.save_route = lambda *a, **kw: _cdm.save_route_state(*a, **kw)[:2]
-    _cdm.set_route = lambda *a, **kw: _cdm.save_route(*a, **kw)[0]
-
-    def get_route(y, w, p, service):
-        hit = next((r for n, r in _cdm.state(y, w, p)["routes"].items() if n.lower() == service.lower()), None)
-        return _cdm.CdmRoute(service) if hit is None else _cdm.CdmRoute(**{**hit, "devices": tuple(hit["devices"])})
-
-    _cdm.get_route = get_route
-
-
-_bind_cdm_test_api()
-state = _cdm.state
 
 
 def test_engine_error_carries_structured_code_status_redaction_and_retry_after():
@@ -420,6 +401,8 @@ def _real_prd(security_level: int = 3000) -> bytes:
 
 
 def test_cdm_devices_and_downloader_yaml_are_edited_safely(tmp_path):
+    from downstream.web import cdm
+
     # devices, downstream.yaml rewritten with its comments, no path
     base = tmp_path
     conf = base / "downstream.yaml"
@@ -434,7 +417,7 @@ def test_cdm_devices_and_downloader_yaml_are_edited_safely(tmp_path):
     add(conf, wvds, prds, "old_l1.wvd", _real_wvd(security_level=1))
     add(conf, wvds, prds, "tv_sl3000.prd", _real_prd(security_level=3000))
     (prds / "folder_sl2000").mkdir()
-    s = state(conf, wvds, prds)
+    s = cdm.state_from_snapshot(cdm.snapshot_config(conf), wvds, prds)[0]
     assert [(x["name"], x["kind"], x["level"], x["type"]) for x in s["devices"]] == [
         ("old_l1", "Widevine", "L1", "Android"),
         ("folder_sl2000", "PlayReady", "", ""),
@@ -2141,7 +2124,7 @@ def test_cdm_route_preserves_the_other_slot_and_yaml_presentation(cdm_routes):
 
     conf = cdm_routes[0]
     original = conf.read_text()
-    edited = cdm.set_route(*cdm_routes, "nf", widevine="new", playready="tv")
+    edited = cdm.save_route_state(*cdm_routes, "nf", widevine="new", playready="tv")[0]
     assert conf.read_text() == original.replace('Widevine: "old"', 'Widevine: "new"')
     assert edited.to_dict() == {
         "service": "NF",
@@ -2152,8 +2135,9 @@ def test_cdm_route_preserves_the_other_slot_and_yaml_presentation(cdm_routes):
         "no_cdm": False,
         "devices": ["new", "tv"],
     }
-    swapped = cdm.set_route(*cdm_routes, "NF", widevine="new", playready="tv", preferred="playready")
-    assert swapped == cdm.get_route(*cdm_routes, "nf")
+    swapped = cdm.save_route_state(*cdm_routes, "NF", widevine="new", playready="tv", preferred="playready")[0]
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert swapped.to_dict() == routes["NF"]
     assert swapped.devices == ("tv", "new")
     assert list(read(conf)["cdm"]) == ["default", "NF", "YT"]
     assert list(read(conf)["cdm"]["NF"]) == ["playready", "Widevine"]
@@ -2161,8 +2145,10 @@ def test_cdm_route_preserves_the_other_slot_and_yaml_presentation(cdm_routes):
         "    Widevine: \"old\"  # mobile\n    # keep this note\n    playready: 'tv'  # television\n",
         "    # keep this note\n    playready: 'tv'  # television\n    Widevine: \"new\"  # mobile\n",
     )
-    restored = cdm.set_route(*cdm_routes, "NF", widevine="new", playready="tv", preferred="widevine")
-    assert restored == edited == cdm.get_route(*cdm_routes, "NF")
+    restored = cdm.save_route_state(*cdm_routes, "NF", widevine="new", playready="tv", preferred="widevine")[0]
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert restored == edited
+    assert restored.to_dict() == routes["NF"]
     assert conf.read_text() == original.replace('Widevine: "old"', 'Widevine: "new"')
     assert stat.S_IMODE(conf.stat().st_mode) == 0o640
 
@@ -2185,7 +2171,7 @@ def test_cdm_route_preserves_omitted_empty_slot_until_explicitly_cleared(cdm_rou
 
     conf = cdm_routes[0]
     conf.write_text("cdm:\n" + source)
-    saved = cdm.set_route(*cdm_routes, "NF", widevine="new")
+    saved = cdm.save_route_state(*cdm_routes, "NF", widevine="new")[0]
     assert saved.widevine == "new" and saved.playready is None
     slots = read(conf)["cdm"]["NF"]
     assert list(slots)[0] == "widevine"
@@ -2194,7 +2180,7 @@ def test_cdm_route_preserves_omitted_empty_slot_until_explicitly_cleared(cdm_rou
     if next(iter(original)) == "widevine":
         assert conf.read_text() == "cdm:\n" + source.replace("widevine: old", "widevine: new")
 
-    cdm.set_route(*cdm_routes, "NF", playready=None)
+    cdm.save_route_state(*cdm_routes, "NF", playready=None)
     assert read(conf)["cdm"] == {"NF": "new"}
 
 
@@ -2210,11 +2196,11 @@ def test_cdm_route_preserves_a_single_slot_mapping_until_the_other_slot_is_clear
 
     conf = cdm_routes[0]
     conf.write_text("cdm:\n" + source)
-    cdm.set_route(*cdm_routes, "NF", widevine="new")
+    cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == "cdm:\n" + source.replace('"old"', '"new"')
     assert read(conf)["cdm"]["NF"] == {"Widevine": "new"}
 
-    cdm.set_route(*cdm_routes, "NF", widevine="new", playready=None)
+    cdm.save_route_state(*cdm_routes, "NF", widevine="new", playready=None)
     assert read(conf)["cdm"]["NF"] == "new"
 
 
@@ -2224,12 +2210,12 @@ def test_cdm_route_with_leading_empty_playready_exposes_and_repairs_missing_pref
 
     conf = cdm_routes[0]
     conf.write_text("cdm:\n  NF: {playready: null, Widevine: old}\n  OTHER: {widevine: null, PlayReady: tv}\n")
-    routes = cdm.state(*cdm_routes)["routes"]
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
     assert routes["NF"]["widevine"] == "old"
     assert routes["NF"]["preferred"] is None
     assert routes["OTHER"]["preferred"] == "playready"
 
-    saved = cdm.set_route(*cdm_routes, "NF", **change)
+    saved = cdm.save_route_state(*cdm_routes, "NF", **change)[0]
     assert saved.preferred == "widevine"
     assert list(read(conf)["cdm"]["NF"].items()) == [
         ("Widevine", "old"),
@@ -2243,10 +2229,10 @@ def test_cdm_route_marks_non_service_names_read_only(cdm_routes):
     conf = cdm_routes[0]
     source = 'cdm:\n  "my service": old\n'
     conf.write_text(source)
-    assert state(*cdm_routes)["routes"]["my service"]["advanced"]
-    assert cdm.get_route(*cdm_routes, "my service").advanced
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["my service"]["advanced"]
     with pytest.raises(cdm.CdmError, match="Choose a valid service"):
-        cdm.set_route(*cdm_routes, "my service", widevine="new")
+        cdm.save_route_state(*cdm_routes, "my service", widevine="new")
     assert conf.read_text() == source
 
 
@@ -2261,10 +2247,11 @@ def test_cdm_route_shrinks_block_mapping_in_place(cdm_routes, playready_first):
     original = f"cdm:\n  NF:  # Netflix\n{first}    # between slots\n{second}  YT: none\n"
     conf.write_text(original)
 
-    saved = cdm.set_route(*cdm_routes, "NF", widevine=None)
+    saved = cdm.save_route_state(*cdm_routes, "NF", widevine=None)[0]
 
     assert conf.read_text() == original.replace(widevine, "    # mobile\n")
-    assert saved == cdm.get_route(*cdm_routes, "NF")
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert saved.to_dict() == routes["NF"]
     assert saved.devices == ("missing_pr",)
     assert not saved.advanced
 
@@ -2276,7 +2263,7 @@ def test_cdm_route_clear_omits_service_from_saved_routes(cdm_routes):
 
     assert saved == cdm.CdmRoute("NF")
     assert "NF" not in saved_state["routes"]
-    assert saved_state == cdm.state(*cdm_routes)
+    assert saved_state == cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
 
 
 @pytest.mark.parametrize(
@@ -2298,7 +2285,7 @@ def test_cdm_route_rejects_devices_from_the_other_drm(cdm_routes, slot, name):
     conf = cdm_routes[0]
     before = conf.read_bytes()
     with pytest.raises(CdmError, match="Widevine|PlayReady"):
-        cdm.set_route(*cdm_routes, "NF", **{slot: name})
+        cdm.save_route_state(*cdm_routes, "NF", **{slot: name})
     assert conf.read_bytes() == before
 
 
@@ -2322,9 +2309,10 @@ def test_advanced_cdm_routes_are_read_only(cdm_routes, rule):
     conf = cdm_routes[0]
     conf.write_text(f"cdm:\n  default: old\n  NF: {rule}\n")
     before = conf.read_bytes()
-    assert cdm.get_route(*cdm_routes, "NF").advanced
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["NF"]["advanced"]
     with pytest.raises(CdmError):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_bytes() == before
 
 
@@ -2343,7 +2331,7 @@ def test_cdm_route_refuses_ambiguous_or_flow_edits(cdm_routes, section):
     conf.write_text(f"{section}\n")
     before = conf.read_bytes()
     with pytest.raises(CdmError):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_bytes() == before
 
 
@@ -2352,13 +2340,13 @@ def test_cdm_routes_in_nonempty_top_level_flow_mapping_are_read_only(cdm_routes)
 
     conf = cdm_routes[0]
     conf.write_text("cdm: {default: old, NF: none}\n")
-    routes = cdm.state(*cdm_routes)["routes"]
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
     assert {name: route["advanced"] for name, route in routes.items()} == {
         "default": True,
         "NF": True,
     }
     assert routes["default"]["widevine"] == "old"
-    assert cdm.get_route(*cdm_routes, "nf").no_cdm
+    assert routes["NF"]["no_cdm"]
 
 
 @pytest.mark.parametrize(
@@ -2374,10 +2362,10 @@ def test_cdm_route_merge_keys_leave_the_yaml_read_only(cdm_routes, config):
 
     conf = cdm_routes[0]
     conf.write_text(config)
-    route = cdm.get_route(*cdm_routes, "NF")
-    assert route.advanced and set(route.devices) == {"old", "tv"}
+    route = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]["NF"]
+    assert route["advanced"] and set(route["devices"]) == {"old", "tv"}
     with pytest.raises(CdmError, match="rule by profile"):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == config
 
 
@@ -2386,7 +2374,7 @@ def test_cdm_route_section_inherited_through_root_merge_is_read_only(cdm_routes)
 
     conf = cdm_routes[0]
     conf.write_text("<<: {cdm: {NF: old}}\n")
-    state = cdm.state(*cdm_routes)
+    state = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
     assert state["read_only"] is True
     assert state["routes"]["NF"]["widevine"] == "old"
 
@@ -2400,7 +2388,7 @@ def test_cdm_writers_refuse_edits_to_a_root_merged_section(cdm_routes, writer):
 
     def write(device):
         if writer == "route":
-            cdm.set_route(*cdm_routes, "YT", widevine=device)
+            cdm.save_route_state(*cdm_routes, "YT", widevine=device)
         else:
             cdm.choose(*cdm_routes, "YT", device)
 
@@ -2410,7 +2398,7 @@ def test_cdm_writers_refuse_edits_to_a_root_merged_section(cdm_routes, writer):
     assert conf.read_text() == source
 
     conf.write_text("dl: {}\n")
-    assert cdm.state(*cdm_routes)["read_only"] is False
+    assert cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["read_only"] is False
     write("new")
     assert read(conf)["cdm"] == {"YT": "new"}
 
@@ -2433,10 +2421,11 @@ def test_cdm_route_marks_shared_aliases_and_non_string_keys_read_only(cdm_routes
 
     conf = cdm_routes[0]
     conf.write_text(config)
-    route = cdm.get_route(*cdm_routes, service)
-    assert route.advanced and route.widevine == "old"
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    route = next(r for n, r in routes.items() if n.lower() == service.lower())
+    assert route["advanced"] and route["widevine"] == "old"
     with pytest.raises(CdmError, match="rule by profile"):
-        cdm.set_route(*cdm_routes, service, widevine="new")
+        cdm.save_route_state(*cdm_routes, service, widevine="new")
     assert conf.read_text() == config
 
 
@@ -2449,8 +2438,9 @@ def test_cdm_route_remote_system_uses_exact_legacy_key_precedence(cdm_routes):
         "  - {name: legacy_pr, device_type: CHROME, Device Type: playready}\n"
         "  - {name: legacy_wv, device_type: PLAYREADY, Device Type: CHROME}\n"
     )
-    assert cdm.get_route(*cdm_routes, "default").playready == "legacy_pr"
-    assert cdm.get_route(*cdm_routes, "NF").widevine == "legacy_wv"
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["default"]["playready"] == "legacy_pr"
+    assert routes["NF"]["widevine"] == "legacy_wv"
 
 
 def test_default_route_transitions_keep_a_device_and_services_can_inherit_or_use_no_cdm(
@@ -2459,12 +2449,13 @@ def test_default_route_transitions_keep_a_device_and_services_can_inherit_or_use
     from downstream.web import cdm
 
     conf = cdm_routes[0]
-    assert cdm.get_route(*cdm_routes, "default").preferred == "widevine"
-    cdm.set_route(*cdm_routes, "default", widevine="old", playready="tv")
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["default"]["preferred"] == "widevine"
+    cdm.save_route_state(*cdm_routes, "default", widevine="old", playready="tv")
     assert list(read(conf)["cdm"]["default"]) == ["widevine", "playready"]
-    cdm.set_route(*cdm_routes, "DEFAULT", widevine="old", playready="tv", preferred="playready")
+    cdm.save_route_state(*cdm_routes, "DEFAULT", widevine="old", playready="tv", preferred="playready")
     assert list(read(conf)["cdm"]["default"]) == ["playready", "widevine"]
-    assert cdm.set_route(*cdm_routes, "default", widevine="old", playready=None).widevine == "old"
+    assert cdm.save_route_state(*cdm_routes, "default", widevine="old", playready=None)[0].widevine == "old"
     assert "  default: 'old'  # standard\n" in conf.read_text()
     before = conf.read_bytes()
     for service, fields in (
@@ -2473,12 +2464,13 @@ def test_default_route_transitions_keep_a_device_and_services_can_inherit_or_use
         ("YT", {"no_cdm": True, "widevine": "old"}),
     ):
         with pytest.raises(CdmError):
-            cdm.set_route(*cdm_routes, service, **fields)
+            cdm.save_route_state(*cdm_routes, service, **fields)
         assert conf.read_bytes() == before
-    assert cdm.get_route(*cdm_routes, "YT").no_cdm
-    assert cdm.set_route(*cdm_routes, "NF", no_cdm=True).no_cdm
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["YT"]["no_cdm"]
+    assert cdm.save_route_state(*cdm_routes, "NF", no_cdm=True)[0].no_cdm
     assert read(conf)["cdm"]["NF"] == NO_CDM
-    assert not cdm.set_route(*cdm_routes, "NF", widevine=None, playready=None).devices
+    assert not cdm.save_route_state(*cdm_routes, "NF", widevine=None, playready=None)[0].devices
     assert "NF" not in read(conf)["cdm"]
     assert all(comment in conf.read_text() for comment in ("# Netflix", "# mobile", "# keep this note", "# television"))
     assert read(conf)["cdm"]["default"] == "old"
@@ -2491,7 +2483,9 @@ def test_new_cdm_route_keeps_crlf_and_quotes_yaml_like_names(cdm_routes):
     add(conf, wvds, prds, "yes.wvd", b"WVD")
     original = b"# config\r\ncdm:\r\n  default: old  # default\r\n\r\n# downloads\r\ndl: {}\r\n"
     conf.write_bytes(original)
-    assert cdm.set_route(*cdm_routes, "ON", widevine="yes") == cdm.get_route(*cdm_routes, "ON")
+    saved = cdm.save_route_state(*cdm_routes, "ON", widevine="yes")[0]
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert saved.to_dict() == routes["ON"]
     assert read(conf)["cdm"] == {"default": "old", "ON": "yes"}
     assert conf.read_bytes() == original.replace(b"\r\n\r\n", b'\r\n  "ON": "yes"\r\n\r\n')
 
@@ -2513,14 +2507,15 @@ def test_cdm_route_remote_classification_and_name_resolution(cdm_routes):
             "  - {name: similar_type, device_type: NOT_PLAYREADY}\n"
             "  - {name: labs_space, type: decrypt_labs, device_name: ' SL2000'}\n"
         )
-    assert cdm.get_route(*cdm_routes, "default").widevine == "old"
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["default"]["widevine"] == "old"
     with pytest.raises(CdmError, match="tv resolves to the PlayReady device of the same name"):
-        cdm.set_route(*cdm_routes, "NF", widevine="tv")
-    assert cdm.set_route(*cdm_routes, "NF", widevine="old").widevine == "old"
-    assert cdm.set_route(*cdm_routes, "NF", widevine="typed_only").widevine == "typed_only"
-    assert cdm.set_route(*cdm_routes, "AMZN", widevine="tv_folder").widevine == "tv_folder"
-    assert cdm.set_route(*cdm_routes, "DSNP", playready="tv_sl3000").playready == "tv_sl3000"
-    state = cdm.state(*cdm_routes)
+        cdm.save_route_state(*cdm_routes, "NF", widevine="tv")
+    assert cdm.save_route_state(*cdm_routes, "NF", widevine="old")[0].widevine == "old"
+    assert cdm.save_route_state(*cdm_routes, "NF", widevine="typed_only")[0].widevine == "typed_only"
+    assert cdm.save_route_state(*cdm_routes, "AMZN", widevine="tv_folder")[0].widevine == "tv_folder"
+    assert cdm.save_route_state(*cdm_routes, "DSNP", playready="tv_sl3000")[0].playready == "tv_sl3000"
+    state = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
     assert {d["name"]: d["kind"] for d in state["remote"] if d["name"] != "old"} == {
         "pr_api": "PlayReady",
         "typed_only": "Widevine",
@@ -2547,21 +2542,21 @@ def test_cdm_route_remote_classification_and_name_resolution(cdm_routes):
 def test_cdm_route_omitted_slots_preserve_intervening_edits(cdm_routes):
     from downstream.web import cdm
 
-    stale = cdm.get_route(*cdm_routes, "NF")
+    stale = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]["NF"]
     original = cdm_routes[0].read_text()
-    changed, before = cdm.save_route(*cdm_routes, "NF", playready="pr_api")
+    changed, before = cdm.save_route_state(*cdm_routes, "NF", playready="pr_api")[:2]
     assert before == original
     after_first = cdm_routes[0].read_text()
-    assert changed.playready != stale.playready
-    saved, before = cdm.save_route(*cdm_routes, "NF", widevine="new")
+    assert changed.playready != stale["playready"]
+    saved, before = cdm.save_route_state(*cdm_routes, "NF", widevine="new")[:2]
     assert before == after_first
     assert (saved.widevine, saved.playready) == ("new", "pr_api")
-    assert cdm.set_route(*cdm_routes, "NF", preferred="playready").devices == (
+    assert cdm.save_route_state(*cdm_routes, "NF", preferred="playready")[0].devices == (
         "pr_api",
         "new",
     )
-    assert cdm.set_route(*cdm_routes, "NF", widevine=None, playready=None).devices == ()
-    assert cdm.save_route(*cdm_routes, "NF", widevine=None, playready=None)[1] is None
+    assert cdm.save_route_state(*cdm_routes, "NF", widevine=None, playready=None)[0].devices == ()
+    assert cdm.save_route_state(*cdm_routes, "NF", widevine=None, playready=None)[1] is None
 
 
 def test_cdm_route_edits_single_line_flow_and_preserves_its_comment(cdm_routes):
@@ -2569,14 +2564,14 @@ def test_cdm_route_edits_single_line_flow_and_preserves_its_comment(cdm_routes):
 
     conf = cdm_routes[0]
     conf.write_text("cdm:\n  NF: {widevine: old, playready: tv}  # note\ndl: {}\n")
-    assert cdm.set_route(*cdm_routes, "NF", widevine="new").devices == ("new", "tv")
+    assert cdm.save_route_state(*cdm_routes, "NF", widevine="new")[0].devices == ("new", "tv")
     assert conf.read_text() == "cdm:\n  NF: {widevine: new, playready: tv}  # note\ndl: {}\n"
-    assert cdm.set_route(*cdm_routes, "NF", preferred="playready").devices == (
+    assert cdm.save_route_state(*cdm_routes, "NF", preferred="playready")[0].devices == (
         "tv",
         "new",
     )
     assert "NF: {playready: tv, widevine: new}  # note" in conf.read_text()
-    cdm.set_route(*cdm_routes, "NF", widevine=None, playready=None)
+    cdm.save_route_state(*cdm_routes, "NF", widevine=None, playready=None)
     assert conf.read_text() == "cdm:\n  # note\ndl: {}\n"
 
 
@@ -2586,9 +2581,10 @@ def test_cdm_route_leaves_multiline_flow_read_only(cdm_routes):
     conf = cdm_routes[0]
     original = "cdm:\n  NF: {widevine: old,\n       playready: tv}  # note\n"
     conf.write_text(original)
-    assert cdm.get_route(*cdm_routes, "NF").advanced
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["NF"]["advanced"]
     with pytest.raises(CdmError, match="rule by profile"):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == original
 
 
@@ -2597,9 +2593,9 @@ def test_cdm_route_flow_keeps_key_and_value_quotes_on_reorder_and_collapse(cdm_r
 
     conf = cdm_routes[0]
     conf.write_text("cdm:\n  NF: {\"Widevine\": \"old\", 'PlayReady': 'tv'}  # note\n")
-    cdm.set_route(*cdm_routes, "NF", widevine="new", preferred="playready")
+    cdm.save_route_state(*cdm_routes, "NF", widevine="new", preferred="playready")
     assert conf.read_text() == "cdm:\n  NF: {'PlayReady': 'tv', \"Widevine\": \"new\"}  # note\n"
-    cdm.set_route(*cdm_routes, "NF", widevine=None)
+    cdm.save_route_state(*cdm_routes, "NF", widevine=None)
     assert conf.read_text() == "cdm:\n  NF: 'tv'  # note\n"
 
 
@@ -2611,7 +2607,7 @@ def test_cdm_route_refuses_writing_names_outside_the_device_name_pattern(cdm_rou
     original = f'cdm: {{}}\nremote_cdm:\n  - {{name: "{name}", type: widevine}}\n'
     conf.write_text(original)
     with pytest.raises(CdmError, match=cdm.UNSAFE_EDIT):
-        cdm.set_route(*cdm_routes, "DSNP", widevine=name)
+        cdm.save_route_state(*cdm_routes, "DSNP", widevine=name)
     assert conf.read_text() == original
 
 
@@ -2620,7 +2616,7 @@ def test_cdm_route_uses_the_indentation_of_an_empty_top_level_section(cdm_routes
 
     conf = cdm_routes[0]
     conf.write_text("    cdm:  # routes\n    dl: {}\n")
-    cdm.set_route(*cdm_routes, "NF", widevine="new")
+    cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == "    cdm:  # routes\n      NF: new\n    dl: {}\n"
 
 
@@ -2635,7 +2631,7 @@ def test_playready_certificate_folder_is_listed_and_deletable_without_being_rout
     folder = next(d for d in scan_local_devices(wvds, prds) if d["name"] == "tv_folder")
     assert folder["kind"] == "PlayReady" and folder["folder"] and not folder["routable"]
     with pytest.raises(CdmError, match="Choose a PlayReady device"):
-        cdm.set_route(*cdm_routes, "AMZN", playready="tv_folder")
+        cdm.save_route_state(*cdm_routes, "AMZN", playready="tv_folder")
     with pytest.raises(CdmError, match="No device called"):
         cdm.choose(*cdm_routes, "AMZN", "tv_folder")
     assert conf.read_bytes() == original
@@ -2651,16 +2647,17 @@ def test_cdm_route_resolves_prd_in_wvds_before_wvd_and_folders(cdm_routes):
     (wvds / "mixed.wvd").write_bytes(b"WVD")
     (prds / "mixed").mkdir()
     conf.write_text("cdm:\n  default: mixed\n")
-    assert cdm.get_route(*cdm_routes, "default").playready == "mixed"
-    mixed = [d for d in cdm.state(*cdm_routes)["devices"] if d["name"] == "mixed"]
+    payload = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
+    assert payload["routes"]["default"]["playready"] == "mixed"
+    mixed = [d for d in payload["devices"] if d["name"] == "mixed"]
     assert [(d["kind"], d["folder"], d["used_by"]) for d in mixed] == [
         ("Widevine", False, []),
         ("PlayReady", True, []),
         ("PlayReady", False, ["default"]),
     ]
     with pytest.raises(CdmError, match="resolves to the PlayReady device"):
-        cdm.set_route(*cdm_routes, "NF", widevine="mixed")
-    assert cdm.set_route(*cdm_routes, "NF", playready="mixed").playready == "mixed"
+        cdm.save_route_state(*cdm_routes, "NF", widevine="mixed")
+    assert cdm.save_route_state(*cdm_routes, "NF", playready="mixed")[0].playready == "mixed"
 
 
 @pytest.mark.parametrize(
@@ -2688,9 +2685,10 @@ def test_cdm_route_requires_a_resolvable_lowercase_extension(cdm_routes, monkeyp
     assert not lowercase.is_file()
     before = conf.read_bytes()
     with pytest.raises(CdmError, match=f"Choose a {kind} device"):
-        cdm.set_route(*cdm_routes, "AMZN", **{slot: "fallback"})
+        cdm.save_route_state(*cdm_routes, "AMZN", **{slot: "fallback"})
     assert conf.read_bytes() == before
-    shown = next(d for d in cdm.state(*cdm_routes)["devices"] if d["name"] == "fallback")
+    payload = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
+    shown = next(d for d in payload["devices"] if d["name"] == "fallback")
     assert shown["routable"] is False
     cdm.delete(conf, wvds, prds, "fallback", kind)
     assert not uploaded.exists()
@@ -2711,20 +2709,23 @@ def test_cdm_route_uses_the_lowercase_prd_fallback_when_the_primary_is_unroutabl
             "is_file",
             lambda path: path != primary.with_suffix(".prd") and is_file(path),
         )
-    assert cdm.set_route(*cdm_routes, "NF", playready="fallback").playready == "fallback"
+    assert cdm.save_route_state(*cdm_routes, "NF", playready="fallback")[0].playready == "fallback"
     with pytest.raises(CdmError, match="is used by NF"):
         cdm.delete(*cdm_routes, "fallback", "PlayReady")
-    cdm.set_route(*cdm_routes, "NF", playready=None)
+    cdm.save_route_state(*cdm_routes, "NF", playready=None)
     cdm.delete(*cdm_routes, "fallback", "PlayReady")
     assert primary.is_file() and not fallback.exists()
 
 
 def test_cdm_delete_uses_prds_before_wvds_for_playready_files(cdm_routes):
+    from downstream.web import cdm
+
     conf, wvds, prds = cdm_routes
     primary, fallback = prds / "extra.prd", wvds / "extra.PRD"
     primary.write_bytes(b"PRD")
     fallback.write_bytes(b"PRD")
-    assert sum(d["name"] == "extra" for d in state(*cdm_routes)["devices"]) == 1
+    payload = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
+    assert sum(d["name"] == "extra" for d in payload["devices"]) == 1
 
     delete(conf, wvds, prds, "extra", "PlayReady")
     assert not primary.exists()
@@ -2755,10 +2756,13 @@ def test_cdm_delete_distinguishes_same_named_playready_file_and_folder(cdm_route
 
 
 def test_cdm_delete_protects_a_device_referenced_by_a_redacted_rule(cdm_routes):
+    from downstream.web import cdm
+
     conf, wvds, prds = cdm_routes
     conf.write_text("decrypt_labs_api_key: &alias old\ncdm:\n  NF: {profile: *alias}\n")
 
-    assert state(*cdm_routes)["routes"]["NF"]["devices"] == []
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["NF"]["devices"] == []
     with pytest.raises(CdmError, match="is used by NF"):
         delete(conf, wvds, prds, "old", "Widevine")
     assert (wvds / "old.wvd").is_file()
@@ -2796,7 +2800,7 @@ def test_cdm_route_cannot_save_a_service_that_matches_a_config_credential(cdm_ro
     conf.write_text(original)
     with pytest.raises(CdmError, match="Choose a valid service"):
         if writer == "route":
-            cdm.set_route(*cdm_routes, service, widevine="new")
+            cdm.save_route_state(*cdm_routes, service, widevine="new")
         else:
             cdm.choose(*cdm_routes, service, "new")
     assert conf.read_text() == original
@@ -2808,7 +2812,7 @@ def test_cdm_route_rejects_empty_patch_without_removing_no_cdm(cdm_routes):
     conf = cdm_routes[0]
     original = conf.read_bytes()
     with pytest.raises(CdmError, match="Choose a slot, a preferred DRM, or No CDM"):
-        cdm.save_route(*cdm_routes, "YT")
+        cdm.save_route_state(*cdm_routes, "YT")
     assert conf.read_bytes() == original
 
 
@@ -2818,8 +2822,9 @@ def test_cdm_route_can_repair_or_clear_one_broken_slot(cdm_routes, slot, value):
 
     conf = cdm_routes[0]
     conf.write_text("cdm:\n  default: {widevine: missing_wv, playready: missing_pr}\n")
-    saved = cdm.set_route(*cdm_routes, "default", **{slot: value})
-    assert saved == cdm.get_route(*cdm_routes, "default")
+    saved = cdm.save_route_state(*cdm_routes, "default", **{slot: value})[0]
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert saved.to_dict() == routes["default"]
     assert (saved.widevine, saved.playready) == (value, "missing_pr")
     assert read(conf)["cdm"]["default"]["playready"] == "missing_pr"
 
@@ -2831,9 +2836,9 @@ def test_cdm_route_refuses_to_promote_a_missing_device(cdm_routes):
     source = "cdm:\n  NF: {widevine: old, playready: missing}\n"
     conf.write_text(source)
     with pytest.raises(CdmError, match="Choose a PlayReady device"):
-        cdm.set_route(*cdm_routes, "NF", preferred="playready")
+        cdm.save_route_state(*cdm_routes, "NF", preferred="playready")
     assert conf.read_text() == source
-    assert cdm.set_route(*cdm_routes, "NF", widevine="new").playready == "missing"
+    assert cdm.save_route_state(*cdm_routes, "NF", widevine="new")[0].playready == "missing"
 
 
 def test_remote_cdm_in_use_cannot_change_drm_system(cdm_routes):
@@ -2924,7 +2929,7 @@ def test_cdm_route_adds_to_an_explicitly_empty_section(cdm_routes, empty):
 
     conf = cdm_routes[0]
     conf.write_text(f"cdm: {empty}  # routes\n\n# downloads\ndl: {{}}\n")
-    cdm.set_route(*cdm_routes, "NF", widevine="new")
+    cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == "cdm:  # routes\n  NF: new\n\n# downloads\ndl: {}\n"
 
 
@@ -2935,7 +2940,7 @@ def test_cdm_route_inserts_after_a_block_before_the_next_sections_comments(cdm_r
     existing = "cdm:\n  AMZN:\n    widevine: old\n    playready: tv\n"
     following = "\n# downloads\ndl: {}\n"
     conf.write_text(existing + following)
-    cdm.set_route(*cdm_routes, "NF", widevine="new")
+    cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == existing + "  NF: new\n" + following
 
 
@@ -2946,7 +2951,7 @@ def test_cdm_route_rejects_invalid_generated_yaml_without_writing(cdm_routes, mo
     original = conf.read_bytes()
     monkeypatch.setattr(cdm, "_edit_route", lambda *_: "cdm: [")
     with pytest.raises(CdmError, match=cdm.UNSAFE_EDIT):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_bytes() == original
 
 
@@ -2969,7 +2974,7 @@ def test_cdm_route_verification_detects_duplicate_yaml_keys(cdm_routes, monkeypa
         monkeypatch.setattr(cdm, "write_atomic", lambda path, _: write(path, duplicate_yaml))
 
     with pytest.raises(CdmError, match=cdm.UNSAFE_EDIT):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     if stage == "before-write":
         assert conf.read_text() == original
 
@@ -2993,7 +2998,7 @@ def test_cdm_route_readback_rejects_reordered_sibling_items(cdm_routes, monkeypa
     )
 
     with pytest.raises(CdmError, match=cdm.UNSAFE_EDIT):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
 
 
 @pytest.mark.parametrize(
@@ -3011,9 +3016,10 @@ def test_cdm_route_uneditable_line_syntax_is_read_only(cdm_routes, source):
     conf = cdm_routes[0]
     original = "cdm:\n" + source
     conf.write_text(original)
-    assert cdm.get_route(*cdm_routes, "NF").advanced
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["NF"]["advanced"]
     with pytest.raises(CdmError, match="change it in Downloader’s Advanced Settings"):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == original
 
 
@@ -3032,11 +3038,11 @@ def test_cdm_route_with_uneditable_section_header_is_read_only(cdm_routes, heade
     conf = cdm_routes[0]
     original = f"{header}\n  NF: old\n{sibling}"
     conf.write_text(original)
-    payload = cdm.state(*cdm_routes)
+    payload = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
     assert payload["routes"]["NF"]["advanced"]
     assert payload["read_only"] is True
     with pytest.raises(CdmError):
-        cdm.set_route(*cdm_routes, "NF", widevine="new")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new")
     assert conf.read_text() == original
 
 
@@ -3047,9 +3053,10 @@ def test_cdm_explicitly_empty_slots_are_editable(cdm_routes, value, clear):
 
     conf = cdm_routes[0]
     conf.write_text(f"cdm:\n  NF: {value}\n")
-    assert cdm.get_route(*cdm_routes, "NF") == cdm.CdmRoute("NF")
-    assert ("NF" in cdm.state(*cdm_routes)["routes"]) == value.startswith("{")
-    saved = cdm.set_route(*cdm_routes, "NF", widevine=None if clear else "new", playready=None)
+    payload = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
+    assert payload["routes"].get("NF", cdm.CdmRoute("NF").to_dict()) == cdm.CdmRoute("NF").to_dict()
+    assert ("NF" in payload["routes"]) == value.startswith("{")
+    saved = cdm.save_route_state(*cdm_routes, "NF", widevine=None if clear else "new", playready=None)[0]
     assert saved.widevine == (None if clear else "new")
     assert read(conf)["cdm"] == (None if clear else {"NF": "new"})
 
@@ -3061,7 +3068,7 @@ def test_cdm_route_reorders_leading_slot_comments_with_their_devices(cdm_routes)
     browser = '    # Browser device\n    widevine: "old"\n'
     television = "    # Television device\n    playready: 'tv'\n"
     conf.write_text("cdm:\n  NF:\n" + browser + television)
-    saved = cdm.set_route(*cdm_routes, "NF", preferred="playready")
+    saved = cdm.save_route_state(*cdm_routes, "NF", preferred="playready")[0]
     assert saved.preferred == "playready"
     assert conf.read_text() == "cdm:\n  NF:\n" + television + browser
 
@@ -3087,9 +3094,9 @@ def test_cdm_route_reorders_a_standalone_second_slot_comment_in_both_directions(
     header = "cdm:\n  NF:\n"
     cdm.add(*cdm_routes, "browser.wvd", b"WVD")
     conf.write_text(header + browser + television)
-    assert cdm.set_route(*cdm_routes, "NF", preferred="playready").preferred == "playready"
+    assert cdm.save_route_state(*cdm_routes, "NF", preferred="playready")[0].preferred == "playready"
     assert conf.read_text() == header + television + browser
-    assert cdm.set_route(*cdm_routes, "NF", preferred="widevine").preferred == "widevine"
+    assert cdm.save_route_state(*cdm_routes, "NF", preferred="widevine")[0].preferred == "widevine"
     assert conf.read_text() == header + browser + television
 
 
@@ -3106,7 +3113,7 @@ def test_cdm_mounted_multi_document_yaml_keeps_a_redacted_read_only_inventory(tm
     for name in ("q4", "z82", "local"):
         cdm.add(conf, wvds, prds, f"{name}.wvd", b"WVD")
     cdm.add(conf, wvds, prds, "tv.prd", _real_prd(security_level=3000))
-    inventory, secrets = cdm.state_with_secrets(conf, wvds, prds)
+    inventory, secrets = cdm.state_from_snapshot(cdm.snapshot_config(conf), wvds, prds)
     assert secrets == {"q4", "z82", "3000"}
     assert [(device["name"], device["used_by"]) for device in inventory["devices"]] == [("local", []), ("tv", [])]
     tv = next(device for device in inventory["devices"] if device["name"] == "tv")
@@ -3114,7 +3121,7 @@ def test_cdm_mounted_multi_document_yaml_keeps_a_redacted_read_only_inventory(tm
     assert inventory["read_only"] is True
     assert inventory["remote"] == [] and inventory["map"] == inventory["routes"] == {}
     with pytest.raises(cdm.CdmError, match=cdm.UNSAFE_EDIT):
-        cdm.set_route(conf, wvds, prds, "NF", widevine="local")
+        cdm.save_route_state(conf, wvds, prds, "NF", widevine="local")
     assert conf.read_bytes() == original
 
 
@@ -3135,7 +3142,7 @@ def test_cdm_multi_document_inventory_redacts_using_the_same_yaml_snapshot(tmp_p
         return snapshot
 
     monkeypatch.setattr(Path, "read_bytes", replace_after_read)
-    inventory, redactions = cdm.state_with_secrets(conf, wvds, prds)
+    inventory, redactions = cdm.state_from_snapshot(cdm.snapshot_config(conf), wvds, prds)
     assert inventory["read_only"] is True
     assert [device["name"] for device in inventory["devices"]] == ["local"]
     assert redactions == {"q4"}
@@ -3149,7 +3156,7 @@ def test_cdm_reports_syntax_errors_in_later_yaml_documents(tmp_path):
     with pytest.raises(cdm.BrokenYaml, match="syntax error at line 4"):
         cdm.folders(conf)
     with pytest.raises(cdm.BrokenYaml, match="syntax error"):
-        cdm.state(conf, tmp_path / "WVDs", tmp_path / "PRDs")
+        cdm.state_from_snapshot(cdm.snapshot_config(conf), tmp_path / "WVDs", tmp_path / "PRDs")[0]
 
 
 @pytest.mark.parametrize("host", ["cdm.invalid", "[::1]"])
@@ -3186,8 +3193,9 @@ def test_cdm_route_preserves_slot_order_when_updating_effective_playready(cdm_ro
 
     conf = cdm_routes[0]
     conf.write_text(source)
-    assert cdm.get_route(*cdm_routes, "NF").preferred == "playready"
-    assert cdm.set_route(*cdm_routes, "NF", playready="tv").preferred == "playready"
+    routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+    assert routes["NF"]["preferred"] == "playready"
+    assert cdm.save_route_state(*cdm_routes, "NF", playready="tv")[0].preferred == "playready"
     assert conf.read_text() == updated
 
 
@@ -3195,7 +3203,8 @@ def test_cdm_compatibility_map_preserves_first_drm_slot_on_read_and_repair(cdm_r
     from downstream.web import cdm
 
     cdm_routes[0].write_text("cdm:\n  NF: {PlayReady: null, Widevine: old}\n")
-    assert list(cdm.state(*cdm_routes)["map"]["NF"].items())[:2] == [
+    mapping = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["map"]
+    assert list(mapping["NF"].items())[:2] == [
         ("playready", None),
         ("widevine", "old"),
     ]
@@ -3210,7 +3219,7 @@ def test_cdm_compatibility_map_distinguishes_inheritance_from_empty_slots(cdm_ro
     from downstream.web import cdm
 
     cdm_routes[0].write_text("cdm:\n  default: old\n  NF: {}\n  EMPTY: []\n  YT: {widevine: null, playready: null}\n")
-    mapping = cdm.state(*cdm_routes)["map"]
+    mapping = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["map"]
     assert mapping["NF"] == {}
     assert mapping["EMPTY"] == []
     assert mapping["YT"] == {"widevine": None, "playready": None, "preferred": None}
@@ -3228,7 +3237,8 @@ def test_cdm_compatibility_map_summarizes_advanced_rules_that_inherit(cdm_routes
     from downstream.web import cdm
 
     cdm_routes[0].write_text(f"cdm:\n  default: old\n  NF: {rule}\n")
-    assert cdm.state(*cdm_routes)["map"]["NF"] == {"rule": None}
+    mapping = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["map"]
+    assert mapping["NF"] == {"rule": None}
 
 
 def test_cdm_compatibility_map_refuses_unresolved_rule_and_keeps_device_usage(
@@ -3237,7 +3247,7 @@ def test_cdm_compatibility_map_refuses_unresolved_rule_and_keeps_device_usage(
     from downstream.web import cdm
 
     cdm_routes[0].write_text("cdm:\n  default: new\n  NF: {playready: null, widevine: old, example: null}\n")
-    state = cdm.state(*cdm_routes)
+    state = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
     assert state["routes"]["NF"]["devices"] == ["old"]
     assert next(device for device in state["devices"] if device["name"] == "old")["used_by"] == ["NF"]
     assert state["map"]["NF"] == {"rule": False}
@@ -3275,7 +3285,7 @@ def test_cdm_compatibility_map_emits_none_for_falsy_non_container_advanced_entri
     from downstream.web import cdm
 
     cdm_routes[0].write_text(source)
-    state = cdm.state(*cdm_routes)
+    state = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
     for key, value in expected.items():
         assert state["routes"][key]["advanced"] is True
         if value is None:
@@ -3305,7 +3315,7 @@ def test_cdm_compatibility_map_emits_none_for_non_secret_blank_entries(cdm_route
     from downstream.web import cdm
 
     cdm_routes[0].write_text(source)
-    state = cdm.state(*cdm_routes)
+    state = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]
     assert state["routes"] == {}
     assert state["map"] == expected_map
 
@@ -3332,21 +3342,22 @@ def test_cdm_section_creation_agrees_with_read_only_state(cdm_routes, source, wr
 
     def write(device):
         if writer == "slots":
-            cdm.set_route(*cdm_routes, "NF", widevine=device)
+            cdm.save_route_state(*cdm_routes, "NF", widevine=device)
         else:
             cdm.choose(*cdm_routes, "NF", device)
 
     if written is None:
-        assert cdm.state(*cdm_routes)["read_only"] is True
+        assert cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["read_only"] is True
         for device in ("new", None):
             with pytest.raises(cdm.CdmError, match=re.escape(cdm.UNSAFE_EDIT)):
                 write(device)
         assert conf.read_bytes() == source.encode()
     else:
-        assert cdm.state(*cdm_routes)["read_only"] is False
+        assert cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["read_only"] is False
         write("new")
         assert conf.read_bytes() == written.encode()
-        assert cdm.get_route(*cdm_routes, "NF").widevine == "new"
+        routes = cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
+        assert routes["NF"]["widevine"] == "new"
 
 
 @pytest.mark.parametrize("value", ["", " null", ' ""'])
@@ -3356,10 +3367,9 @@ def test_cdm_route_empty_scalar_inherits_and_preserves_key_when_edited(cdm_route
 
     conf = cdm_routes[0]
     conf.write_text(f"cdm:\n  NF:{value}  # Netflix\n")
-    assert "NF" not in cdm.state(*cdm_routes)["routes"]
-    assert not cdm.get_route(*cdm_routes, "nf").advanced
+    assert "NF" not in cdm.state_from_snapshot(cdm.snapshot_config(cdm_routes[0]), *cdm_routes[1:])[0]["routes"]
     if writer == "slots":
-        cdm.set_route(*cdm_routes, "nf", widevine="new")
+        cdm.save_route_state(*cdm_routes, "nf", widevine="new")
     else:
         cdm.choose(*cdm_routes, "nf", "new")
     rendered = '"new"' if value == ' ""' else "new"
@@ -3376,7 +3386,7 @@ def test_cdm_route_adds_missing_slot_before_empty_slot_and_its_comment(cdm_route
     conf.write_text(head + sibling)
     before = read(conf)["cdm"]["NF"]
 
-    saved = cdm.set_route(*cdm_routes, "NF", playready="tv")
+    saved = cdm.save_route_state(*cdm_routes, "NF", playready="tv")[0]
 
     assert saved.playready == "tv" and saved.preferred == "playready"
     assert list(read(conf)["cdm"]["NF"].items()) == [
@@ -3392,7 +3402,7 @@ def test_cdm_route_adds_missing_slot_to_flow_mapping(cdm_routes):
     conf = cdm_routes[0]
     conf.write_text('cdm:\n  NF: {Widevine: ""}  # Netflix\n')
 
-    cdm.set_route(*cdm_routes, "NF", playready="tv")
+    cdm.save_route_state(*cdm_routes, "NF", playready="tv")
 
     assert conf.read_text() == 'cdm:\n  NF: {playready: tv, Widevine: ""}  # Netflix\n'
 
@@ -3407,9 +3417,9 @@ def test_cdm_route_cannot_promote_an_omitted_wrong_drm_slot_in_combined_edit(
     conf.write_text(before)
 
     with pytest.raises(cdm.CdmError, match="Choose a PlayReady device"):
-        cdm.set_route(*cdm_routes, "NF", widevine="new", preferred="playready")
+        cdm.save_route_state(*cdm_routes, "NF", widevine="new", preferred="playready")
     assert conf.read_text() == before
-    assert cdm.set_route(*cdm_routes, "NF", widevine="new").widevine == "new"
+    assert cdm.save_route_state(*cdm_routes, "NF", widevine="new")[0].widevine == "new"
     assert read(conf)["cdm"]["NF"]["playready"] == "old"
 
 

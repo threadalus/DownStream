@@ -33,7 +33,7 @@ import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
-from tests.test_unified_route_auth_matrix import _reload_web
+from tests.web.web_helpers import _reload_web
 from downstream.downloader.core.api.download_manager import DownloadQueueManager
 from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.api.job_channel import WorkerProcess
