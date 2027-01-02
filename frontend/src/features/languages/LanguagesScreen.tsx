@@ -320,8 +320,9 @@ export function LanguagesScreen() {
   const downloadMutation = useMutation<unknown, Error, DownloadPreviewBody>({ mutationFn: (body) => runtime.http.request('/api/ui/download', { method: 'POST', body }) });
   const audioUpgradeMutation = useMutation<unknown, Error, { episode: number; choice: 'add' | 'whole' }>({ mutationFn: ({ episode, choice }) => runtime.http.request(`/api/audio-upgrade/${String(episode)}`, { method: 'POST', body: { choice } }) });
 
-  const data = initialGoingSettled && inboxQuery.data && configQuery.data ? (languagesQuery.data ?? null) : null;
-  const initialErrorObj = languagesQuery.error ?? inboxQuery.error ?? configQuery.error;
+  // isFetched stays true while a failed inbox read is tried again, so the screen doesn't go back to loading.
+  const data = initialGoingSettled && inboxQuery.isFetched && configQuery.data ? (languagesQuery.data ?? null) : null;
+  const initialErrorObj = languagesQuery.error ?? configQuery.error;
   const loadError = !data && initialErrorObj
     ? (initialErrorObj instanceof Error ? initialErrorObj.message : String(initialErrorObj))
     : null;
@@ -1008,6 +1009,7 @@ export function LanguagesScreen() {
     return (
       <>
         {header}
+        {renderNote(inboxQuery.error?.message ?? '')}
         {questions.map(renderQuestion)}
         <EmptyState
           icon="gear"
@@ -1073,6 +1075,7 @@ export function LanguagesScreen() {
         </div>
       ) : null}
 
+      {renderNote(inboxQuery.error?.message ?? '')}
       {questions.map(renderQuestion)}
 
       {offered.length > 0 ? (

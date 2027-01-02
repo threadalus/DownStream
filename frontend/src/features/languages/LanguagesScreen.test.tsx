@@ -288,4 +288,29 @@ describe('LanguagesScreen query and mutation integration', () => {
     await advance(1000);
     expect(reads).toBe(beforePoll + 1);
   });
+
+  it.each([
+    ['with languages set', UI_CONFIG, 'Harbor Lights - S01E01.mkv'],
+    ['with no languages set', { ...UI_CONFIG, config: { ...UI_CONFIG.config, settings: {} } }, 'No Languages Set'],
+  ])('shows the screen and the inbox error %s when the first inbox read fails', async (_, config, shown) => {
+    const error = 'DownStream couldn’t read the inbox. Refresh the page to try again.';
+    const langs = config === UI_CONFIG ? makeLangs() : makeLangs({ checked: null, items: [] });
+    runtime = createAppRuntime({
+      fetchImpl: (input) => {
+        const url = urlOf(input);
+        if (url === '/api/inbox') return Promise.resolve(text(error, 503));
+        if (url === '/api/ui/config') return Promise.resolve(json(config));
+        if (url === '/api/runs?live=1') return Promise.resolve(json([]));
+        if (url === '/api/languages') return Promise.resolve(json(langs));
+        return Promise.resolve(json(STATE));
+      },
+    });
+    runtime.queryClient.setQueryData(queryKeys.state, STATE);
+    runtime.session.enterApp();
+
+    mount(runtime, <LanguagesScreen />); await flush();
+    expect(container.textContent).toContain(shown);
+    expect(container.textContent).not.toContain('Can’t Load Languages');
+    expect(Array.from(container.querySelectorAll('[role="alert"]'), (el) => el.textContent)).toEqual([error]);
+  });
 });
