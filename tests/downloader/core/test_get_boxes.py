@@ -1,5 +1,3 @@
-"""get_boxes must give each thread its own box when tracks read their init segments at the same time."""
-
 from __future__ import annotations
 
 import struct

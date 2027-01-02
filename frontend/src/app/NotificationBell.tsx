@@ -177,7 +177,6 @@ export function NotificationBell() {
   const statusLoading = statusQuery.isFetching;
   const statusError = statusQuery.error ? statusQuery.error.message : '';
 
-  // Open/close native modal dialog and trap Escape/backdrop close.
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) {
@@ -214,7 +213,6 @@ export function NotificationBell() {
     };
   }, [box]);
 
-  // Auto-select Updates tab when opened with zero pending requests and at least one update.
   useEffect(() => {
     if (!isOpen || userPickedTabRef.current || activeTab !== 'requests' || !box) {
       return;

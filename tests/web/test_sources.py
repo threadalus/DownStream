@@ -43,9 +43,6 @@ FBI_SHOW = {
 }
 
 
-# ---- Quality-first + service-priority ranking (FBI scenario & no-ladder) ----
-
-
 def test_fbi_4k_stan_beats_1080p_higher_priority_services():
     candidates = [
         {
@@ -189,9 +186,6 @@ def test_no_ladder_ranks_by_resolution_then_hdr_then_service_priority_then_bitra
     assert [c["track"]["bitrate"] for c in ranked_tie] == [9000, 4000]
 
 
-# ---- Priority resolution & fallback order ----
-
-
 def test_priority_normalization_and_precedence_global_vs_series_vs_fallback_order():
     assert sources.normalize_priority_list([" ATVP ", "PMTP", "", "ATVP", "  ", None, 42]) == ["ATVP", "PMTP"]
     assert sources.normalize_priority_list("ATVP, PMTP  STAN, ATVP") == ["ATVP", "PMTP", "STAN"]
@@ -241,9 +235,6 @@ def test_priority_normalization_and_precedence_global_vs_series_vs_fallback_orde
         "PMTP",
         "ATVP",
     ]
-
-
-# ---- Legacy & multi-service source normalization ----
 
 
 def test_legacy_service_title_and_fallback_materialization():
@@ -345,9 +336,6 @@ def test_multi_service_sources_inheritance_overrides_dedup_and_frozen_snapshot()
     assert atvp["options"] == {"--proxy": "http://shared:8080", "--workers": 2}
     assert atvp["service_options"] == {}
     assert "season_map" not in atvp and "season_pages" not in atvp and "fallback_profiles" not in atvp
-
-
-# ---- Upgrade decision logic ----
 
 
 def test_should_upgrade_candidate_quality_and_service_priority_rules():
@@ -470,9 +458,6 @@ def test_should_upgrade_candidate_quality_and_service_priority_rules():
                 show=None,
                 config=FBI_CONFIG,
             )
-
-
-# ---- Web config validation, masking, services_in_use, backup/restore & legacy round-trip ----
 
 
 def test_check_settings_service_priority_and_upgrade_toggle(tmp_path, monkeypatch):

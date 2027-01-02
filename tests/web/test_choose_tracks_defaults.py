@@ -174,9 +174,6 @@ def as_today(choice: Choice, **request: Any) -> dict[str, Any]:
         return choice.picker(**request)
 
 
-# the two cases that the first attempt got wrong
-
-
 def test_the_commentary_beside_the_main_audio_track_is_kept(choice: Choice) -> None:
     choice.tracks = alternate_mix_tracks()
     names = {track.id: (str(track.language), track.codec, track.name) for track in choice.tracks.audio}
@@ -193,9 +190,6 @@ def test_a_hybrid_keeps_its_hevc_base_whatever_codec_is_listed_first(choice: Cho
     default = agree(choice, **request)
     assert choice.downloader(**request)["video"] == ["hevc-hdr10-1080", "hevc-dv-1080"]
     assert (default["video"], default["video_range"]) == ("hevc-hdr10-1080", "HYBRID")
-
-
-# what each list does
 
 
 @pytest.mark.parametrize(
@@ -240,9 +234,6 @@ def test_a_hybrid_keeps_the_top_of_the_bitrate_range(choice: Choice) -> None:
     assert (default["video"], default["video_max_kbps"]) == ("hevc-hdr10-1080", 8500)
 
 
-# where a list is set
-
-
 def test_a_list_of_the_downloaders_own_config_is_honoured_and_a_series_list_replaces_it(choice: Choice) -> None:
     config.video["codec_priority"], config.audio["codec_priority"] = ["AVC"], ["AAC"]
     default = agree(choice)
@@ -283,9 +274,6 @@ def test_a_hybrid_that_the_job_generates_keeps_the_range_it_names(choice: Choice
     default = agree(choice, range=["HDR10"], generate_dv=True, vcodec_priority=["AV1"])
     assert default["video"] == "hevc-hdr10-1080"
     assert "video_range" not in default
-
-
-# what stays as before
 
 
 def test_a_job_that_takes_its_language_from_metadata_gives_no_choice(choice: Choice) -> None:
@@ -368,9 +356,6 @@ def test_a_failure_to_select_still_lists_the_tracks(
     monkeypatch.setattr(TrackSelection, "select", broken)
     assert choice.picker(vcodec_priority=["AVC"])["video"] == "hevc-dv"
     assert "no pick" in caplog.text
-
-
-# parts and workers
 
 
 def test_a_service_that_refuses_the_listing_filters_is_asked_for_a_choice_again(

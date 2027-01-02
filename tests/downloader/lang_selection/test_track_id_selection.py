@@ -37,7 +37,7 @@ def subtitle(id_: str = "s1", language: str = "en", **kwargs: Any) -> Subtitle:
 
 
 def test_same_language_subtitles_choosing_one_downloads_only_that_one() -> None:
-    """AC 1: Two same-language subtitle tracks: choosing one downloads that one only."""
+    """Two same-language subtitle tracks: choosing one downloads that one only."""
     title = episode(
         video("v-1080"),
         audio("a-en"),
@@ -54,7 +54,7 @@ def test_same_language_subtitles_choosing_one_downloads_only_that_one() -> None:
 
 
 def test_mixed_channel_layouts_across_languages_downloads_exact_audio_tracks() -> None:
-    """AC 2: English stereo + French 5.1 downloads exactly those two audio tracks."""
+    """English stereo + French 5.1 downloads exactly those two audio tracks."""
     title = episode(
         video("v-1080"),
         audio("a-en-20", "en", codec=Audio.Codec.EC3, channels="2.0", bitrate=192_000),
@@ -72,7 +72,7 @@ def test_mixed_channel_layouts_across_languages_downloads_exact_audio_tracks() -
 
 
 def test_mixed_audio_codecs_across_languages_downloads_exact_audio_tracks() -> None:
-    """AC 3: English AAC + French EC3 downloads exactly those two audio tracks (no Cartesian product)."""
+    """English AAC + French EC3 downloads exactly those two audio tracks (no Cartesian product)."""
     title = episode(
         video("v-1080"),
         audio("a-en-aac", "en", codec=Audio.Codec.AAC, channels="2.0", bitrate=192_000),
@@ -89,7 +89,7 @@ def test_mixed_audio_codecs_across_languages_downloads_exact_audio_tracks() -> N
 
 
 def test_choosing_no_subtitles_downloads_none() -> None:
-    """AC 4: Choosing no subtitles downloads none."""
+    """Choosing no subtitles downloads none."""
     title = episode(
         video("v-1080"),
         audio("a-en"),
@@ -115,7 +115,7 @@ def test_choosing_no_subtitles_downloads_none() -> None:
 def test_missing_track_id_fails_naming_missing_track_and_never_swaps(
     flags: dict[str, Any], missing_id: str, kind: str
 ) -> None:
-    """AC 5: If a chosen ID is gone at download time, fail naming the missing track; never swap in another."""
+    """If a chosen ID is gone at download time, fail naming the missing track; never swap in another."""
     title = episode(video("v-1080"), audio("a-en"), subtitle("s-en"))
     outcome = selection(**flags).select(title, False)
     assert isinstance(outcome, Skip)
@@ -124,7 +124,7 @@ def test_missing_track_id_fails_naming_missing_track_and_never_swaps(
 
 
 def test_changing_ids_between_listings_fails_cleanly_never_downloads_wrong_track() -> None:
-    """AC 7: A service whose IDs change on every listing fails naming the missing track and never downloads another."""
+    """A service whose IDs change on every listing fails naming the missing track and never downloads another."""
     second_listing = episode(
         video("v-listing-2"),
         audio("a-listing-2"),
@@ -169,7 +169,7 @@ def test_explicit_subtitle_id_fails_when_service_reports_subtitles_unsupported()
 
 
 def test_select_licensable_never_swaps_fairplay_only_explicit_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """AC 5: select_licensable must fail naming the FairPlay-only chosen track rather than swapping in another."""
+    """select_licensable must fail naming the FairPlay-only chosen track rather than swapping in another."""
     import logging
 
     import downstream.downloader.commands.dl as dl_mod
@@ -227,7 +227,7 @@ def test_dl_options_and_cli_expose_track_id_params() -> None:
     ],
 )
 def test_api_admission_rejects_untrusted_track_ids(key: str, bad: Any) -> None:
-    """AC 12: Untrusted track IDs (flags, whitespace, control chars, commas, non-arrays) are refused."""
+    """Untrusted track IDs (flags, whitespace, control chars, commas, non-arrays) are refused."""
     error = refusal({key: bad})
     assert error is not None and key in error
 
@@ -243,7 +243,7 @@ def test_api_admission_rejects_untrusted_track_ids(key: str, bad: Any) -> None:
     ],
 )
 def test_cli_rejects_untrusted_track_ids(flag: str, bad: str) -> None:
-    """AC 12: CLI click parsing refuses option-like and malformed track IDs."""
+    """CLI click parsing refuses option-like and malformed track IDs."""
     with pytest.raises(click.BadParameter):
         dl.cli.make_context("dl", [flag, bad])
 

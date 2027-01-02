@@ -1,14 +1,4 @@
-"""Tests for the data-driven subtitle conversion registry (``tracks/subtitle_convert.py``).
-
-Covers three things the refactor must guarantee:
-- the capability matrix resolves the right backend chain per (source, target) and env
-  (SubtitleEdit present or not),
-- ``conversion_method`` pins a backend but still falls back (pin-then-fallback),
-- styled SubStation (ASS/SSA) is never auto-downconverted to SRT unless explicitly forced.
-
-Backends pysubs2/subby/pycaption are hard deps so the conversion paths run in CI without
-SubtitleEdit; SubtitleEdit availability is simulated by patching ``binaries.SubtitleEdit``.
-"""
+"""Tests for subtitle conversion in ``tracks/subtitle_convert.py``."""
 
 from __future__ import annotations
 

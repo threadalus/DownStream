@@ -1,4 +1,4 @@
-"""E2E: basic reachability against a running `downstream serve`."""
+"""E2E: basic reachability against a running `downstream-dl serve`."""
 
 from __future__ import annotations
 

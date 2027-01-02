@@ -1,4 +1,3 @@
-// BoardUI registry components, with the approved variants scoped to download journeys.
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { ToggleButton, ToggleButtonGroup } from 'react-aria-components';
 import pressableStyle from './pressable.css?url';

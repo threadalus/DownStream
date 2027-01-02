@@ -128,9 +128,6 @@ def _build_coordinator(
     return coordinator, store, lifecycle
 
 
-# --- AuthLifecycle ---
-
-
 def test_lifecycle_deferred_recovery_completes_once_and_respects_key() -> None:
     events: list[AuthenticationObservation] = []
     lifecycle = AuthLifecycle(events.append, ("pairing", "cookies"))
@@ -143,9 +140,6 @@ def test_lifecycle_deferred_recovery_completes_once_and_respects_key() -> None:
     assert lifecycle.complete_recovery(ok=True, key=("GET", "/home")) is True
     assert lifecycle.complete_recovery(ok=True, key=("GET", "/home")) is False
     assert _states(events) == [(AuthenticationState.AUTHENTICATED, "cookies", None, None)]
-
-
-# --- run_device_pairing ---
 
 
 def test_run_device_pairing_blocks_no_user_before_contacting_provider() -> None:
@@ -228,9 +222,6 @@ def test_run_device_pairing_forwards_approval_without_logging_secrets(caplog: py
     }
     assert "CODE42" not in caplog.text
     assert "example.invalid" not in caplog.text
-
-
-# --- PairedSessionCoordinator ---
 
 
 def test_coordinator_adopts_fresh_saved_session_and_fast_paths_subsequent_calls(tmp_path: Path) -> None:
@@ -810,9 +801,6 @@ def test_coordinator_skips_early_user_check_when_no_user_fallback_is_absent(tmp_
     outcome = coordinator.authenticate()
     assert outcome.method == "pairing"
     assert adopted == ["adopted-under-lock"]
-
-
-# --- execute_with_auth_retry (#169) ---
 
 
 def test_execute_with_auth_retry_recovers_once_on_401_and_never_loops() -> None:

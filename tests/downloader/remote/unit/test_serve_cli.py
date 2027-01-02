@@ -1,4 +1,4 @@
-"""Unit tests for the `downstream serve` Click command flag surface."""
+"""Unit tests for the `downstream-dl serve` Click command flag surface."""
 
 from __future__ import annotations
 
