@@ -233,7 +233,7 @@ textarea.field { min-height: 120px; padding: 10px var(--s3); resize: vertical; f
 .poster img, .mini img, .gs-thumb img { aspect-ratio: auto 2 / 3; }
 .band img { mask-image: linear-gradient(#000 50%, transparent); }
 .stage .copy { position: relative; padding: 0 var(--s4) var(--s4); margin-top: -36px; text-shadow: 0 1px 14px oklch(0 0 0 / 0.6); }
-.stage .copy > * + * { margin-top: var(--s2); }
+.stage .copy > :where(:not(:first-child)) { margin-top: var(--s2); }  /* as * + *, which restyles all that follows an element added anywhere */
 .stage .copy > :is(form, .acts) { margin-top: var(--s4); text-shadow: none; }
 .acts { display: flex; flex-wrap: wrap; gap: var(--s3); }
 
