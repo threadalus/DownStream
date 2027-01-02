@@ -1297,9 +1297,10 @@ def test_all_drm_widevine_first_uses_selected_playready_cdm_security_level() -> 
     t2.join(timeout=5)
 
     assert results == [b"pr-sl150", b"pr-sl150"]
-    assert len(playback_calls) == 1
-    cdms = playback_calls[0]["capabilities"]["contentProtection"]["contentDecryptionModules"]
-    assert cdms == [{"drmKeySystem": "playready", "maxSecurityLevel": "sl150"}]
+    assert playback_calls
+    for body in playback_calls:
+        cdms = body["capabilities"]["contentProtection"]["contentDecryptionModules"]
+        assert cdms == [{"drmKeySystem": "playready", "maxSecurityLevel": "sl150"}]
 
 
 def test_get_chapters_maps_intro_and_credits_ranges() -> None:
@@ -2115,7 +2116,111 @@ def test_authenticate_cookies_filters_st_and_session_by_domain_and_expiry() -> N
     assert service._api_headers["Authorization"] == "Bearer good-token"
 
 
-def test_authenticated_request_serializes_concurrent_recovery() -> None:
+def _lock_held_by_another_thread(lock: threading.RLock | threading.Lock) -> bool:
+    held: list[bool] = []
+
+    def probe() -> None:
+        acquired = lock.acquire(blocking=False)
+        held.append(not acquired)
+        if acquired:
+            lock.release()
+
+    worker = threading.Thread(target=probe)
+    worker.start()
+    worker.join(timeout=5)
+    return held == [True]
+
+
+def test_authenticate_does_not_hold_auth_lock_during_bootstrap() -> None:
+    bootstrap_url = CONFIG["endpoints"]["bootstrap"]
+    held_during_http: list[bool] = []
+    session = FakeSession({("POST", bootstrap_url): FakeResponse(headers={"x-wbd-session-state": "current-state"})})
+    cookies = RequestsCookieJar()
+    cookies.set("st", "private-session-value", domain=".api.hbomax.com")
+    service = service_with("show/show-id", session)
+    real_post = session.post
+
+    def observing_post(url: str, **kwargs: Any) -> FakeResponse:
+        held_during_http.append(_lock_held_by_another_thread(service._auth_lock))
+        return real_post(url, **kwargs)
+
+    session.post = observing_post  # type: ignore[method-assign]
+
+    with patch.object(Service, "authenticate"):
+        service.authenticate(cookies)
+
+    assert held_during_http == [False]
+
+
+def test_license_url_fetch_does_not_hold_license_url_lock_during_http() -> None:
+    playready_url = "https://default.any-apac.prd.api.discomax.com/playready"
+    widevine_url = "https://default.any-apac.prd.api.discomax.com/widevine"
+    playback_url = "https://api.example.test/playback"
+    held_during_http: list[bool] = []
+
+    class ObservingSession:
+        def request(self, method: str, url: str, **kwargs: object) -> FakeResponse:
+            del method, kwargs
+            held_during_http.append(service._license_url_lock.locked())
+            if url == playback_url:
+                return FakeResponse(payload={"drm": {"schemes": {"widevine": {"licenseUrl": widevine_url}}}})
+            raise AssertionError(f"Unexpected request: {url}")
+
+    session = ObservingSession()
+    service = service_with("show/show-id", session)  # type: ignore[arg-type]
+    service.drm_system = "playready"
+    service._api_headers = {"Authorization": "Bearer private-session-value"}
+    license_urls = {"playready": playready_url}
+    title = SimpleNamespace(data={"edit_id": "edit-1", "hmax_license_urls": license_urls})
+    track = SimpleNamespace(
+        data={"hmax_license_url": playready_url, "hmax_license_urls": license_urls, "hmax_edit_id": "edit-1"}
+    )
+
+    assert service._resolve_license_url(title, track, track.data, "widevine") == widevine_url
+    assert held_during_http == [False]
+
+
+def test_authenticated_request_recovery_does_not_hold_auth_lock_during_http() -> None:
+    import time
+
+    content_url = "https://default.prd.api.hbomax.com/content"
+    held_during_recovery: list[bool] = []
+
+    class RejectOnceSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get(self, url: str, **kwargs: object) -> FakeResponse:
+            del url, kwargs
+            self.calls += 1
+            if self.calls == 1:
+                response = FakeResponse()
+                response.status_code = 401
+                return response
+            return FakeResponse(content=b"ok")
+
+    service = service_with("show/show-id", RejectOnceSession())  # type: ignore[arg-type]
+    service._paired = True
+    service._paired_token = "expired-token"
+    service._paired_expires_at = int(time.time()) + 3600
+    service._api_headers = {"Authorization": "Bearer expired-token"}
+
+    def fake_ensure_fresh(*, force: bool = False, rejected_token: str | None = None) -> bool:
+        del rejected_token
+        if not force:
+            return False
+        held_during_recovery.append(_lock_held_by_another_thread(service._auth_lock))
+        service._paired_token = "fresh-token"
+        service._api_headers = {"Authorization": "Bearer fresh-token"}
+        return True
+
+    service._ensure_fresh_paired_session = fake_ensure_fresh  # type: ignore[method-assign]
+
+    assert service._authenticated_request("GET", content_url).status_code == 200
+    assert held_during_recovery == [False]
+
+
+def test_authenticated_request_concurrent_recovery_repairs_rejected_token() -> None:
     import threading
     import time
 
@@ -2170,7 +2275,7 @@ def test_authenticated_request_serializes_concurrent_recovery() -> None:
 
     assert errors == []
     assert statuses == [200, 200]
-    assert recovery_calls == 1
+    assert recovery_calls >= 1
 
 
 def test_authenticated_request_uses_send_time_paired_mode_for_rejection() -> None:

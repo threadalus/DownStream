@@ -848,6 +848,28 @@ def test_out_of_range_profile_index_reports_the_count_without_profile_names_or_i
     assert len(service.session.calls) == 1
 
 
+def test_tv_actor_token_does_not_hold_tv_auth_lock_during_http() -> None:
+    held_during_http: list[bool] = []
+    service = profile_service()
+    lock = service._tv_auth_lock
+    real_get = service.session.get
+    real_post = service.session.post
+
+    def observing_get(url: str, **kwargs: Any) -> FakeResponse:
+        held_during_http.append(lock.locked())
+        return real_get(url, **kwargs)
+
+    def observing_post(url: str, **kwargs: Any) -> FakeResponse:
+        held_during_http.append(lock.locked())
+        return real_post(url, **kwargs)
+
+    service.session.get = observing_get  # type: ignore[method-assign]
+    service.session.post = observing_post  # type: ignore[method-assign]
+
+    assert service._tv_actor_token() == "actor"
+    assert held_during_http == [False, False]
+
+
 def test_changed_profile_index_does_not_reuse_the_previous_profile_from_saved_state() -> None:
     first_run = profile_service()
     first_run._tv_actor_token()

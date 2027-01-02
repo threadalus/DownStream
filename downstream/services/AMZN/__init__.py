@@ -1066,39 +1066,46 @@ class AMZN(Service):
             unexpired = bool(tv.actor_token) and tv.actor_expires_at > time.time() + COOKIE_EXPIRY_MARGIN_SECONDS
             if unexpired and (not force_refresh or (rejected_token is not None and tv.actor_token != rejected_token)):
                 return tv.actor_token
+            refresh_token = tv.refresh_token
+            device_type = tv.device_type
 
-            device = require_object(
-                require_object(self.config.get("pairing"), "pairing configuration").get("device"), "pairing device"
-            )
-            response = self._tv_request(
-                "POST",
-                f"{API_BASE}/auth/token",
-                "actor renewal",
-                headers={"Content-Type": "application/json"},
-                json={
-                    "actor_id": self._tv_profile_id(),
-                    "app_name": require_string(device.get("app_name"), "pairing app name"),
-                    "requested_token_type": "actor_access_token",
-                    "source_token_type": "refresh_token",
-                    "source_device_tokens": [
-                        {
-                            "device_type": tv.device_type,
-                            "account_refresh_token": {"token": tv.refresh_token},
-                        }
-                    ],
-                },
-            )
-            self._validate_tv_response(response, "actor token request", rejection_statuses=TV_TOKEN_REJECTION_STATUSES)
-            tokens = require_list(
-                require_object(response.json(), "actor token response").get("device_tokens"), "actor tokens"
-            )
-            if not tokens:
-                raise ValueError("Amazon returned no actor token")
-            actor = require_object(
-                require_object(tokens[0], "actor token entry").get("actor_access_token"), "actor token"
-            )
-            actor_token = require_string(actor.get("token"), "actor access token")
-            actor_expires_at = int(time.time()) + positive_int(actor.get("expires_in"), "actor token expiry")
+        device = require_object(
+            require_object(self.config.get("pairing"), "pairing configuration").get("device"), "pairing device"
+        )
+        response = self._tv_request(
+            "POST",
+            f"{API_BASE}/auth/token",
+            "actor renewal",
+            headers={"Content-Type": "application/json"},
+            json={
+                "actor_id": self._tv_profile_id(),
+                "app_name": require_string(device.get("app_name"), "pairing app name"),
+                "requested_token_type": "actor_access_token",
+                "source_token_type": "refresh_token",
+                "source_device_tokens": [
+                    {
+                        "device_type": device_type,
+                        "account_refresh_token": {"token": refresh_token},
+                    }
+                ],
+            },
+        )
+        self._validate_tv_response(response, "actor token request", rejection_statuses=TV_TOKEN_REJECTION_STATUSES)
+        tokens = require_list(
+            require_object(response.json(), "actor token response").get("device_tokens"), "actor tokens"
+        )
+        if not tokens:
+            raise ValueError("Amazon returned no actor token")
+        actor = require_object(require_object(tokens[0], "actor token entry").get("actor_access_token"), "actor token")
+        actor_token = require_string(actor.get("token"), "actor access token")
+        actor_expires_at = int(time.time()) + positive_int(actor.get("expires_in"), "actor token expiry")
+        with self._tv_auth_lock:
+            tv = self._tv_session
+            if tv is None:
+                raise RuntimeError("Amazon paired TV playback is unavailable")
+            unexpired = bool(tv.actor_token) and tv.actor_expires_at > time.time() + COOKIE_EXPIRY_MARGIN_SECONDS
+            if unexpired and (not force_refresh or (rejected_token is not None and tv.actor_token != rejected_token)):
+                return tv.actor_token
             tv.actor_token, tv.actor_expires_at = actor_token, actor_expires_at
             return actor_token
 

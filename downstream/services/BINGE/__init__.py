@@ -388,8 +388,7 @@ class BINGE(Service):
         token's lifetime. The rewrite preserves the session file's other fields
         and its private permissions.
         """
-        with self._token_lock:
-            self._refresh_session_locked()
+        self._refresh_session_locked()
 
     def _request_legacy_token(self) -> str:
         refreshed = self._decode(
@@ -406,7 +405,7 @@ class BINGE(Service):
         return require_string(auth.get("Token"), "renewed session token")
 
     def _refresh_session_locked(self, lock_wait: float | None = None) -> bool:
-        """Body of _refresh_session; the caller must hold _token_lock.
+        """Refresh or adopt the session token under the session-file lock.
 
         With a lock_wait, skip the refresh when another run holds the session
         file that long: the heartbeat must fit lease cleanup's join budget,
@@ -418,6 +417,12 @@ class BINGE(Service):
         # and write across processes so two runs never rotate the same token.
         try:
             with self._sessions.lock(timeout=lock_wait):
+                if lock_wait is not None:
+                    # A waiter that blocked on the file lock must not rotate a
+                    # token another in-process refresh already installed.
+                    with self._token_lock:
+                        if not self._session_token_stale():
+                            return True
                 # The file is missing or holds the replaced pairing while this run's pairing is unsaved.
                 unsaved = self._sessions.has_unsaved
                 state = self._sessions.read()
@@ -426,11 +431,13 @@ class BINGE(Service):
                 stored_token = state.get("token")
                 if state.get("oauth_refresh_token") is not None:
                     raise _SessionDeniedError("Binge session requires current device pairing")
+                with self._token_lock:
+                    stored_in_memory = self._stored_token
                 if (
                     not unsaved
-                    and self._stored_token
+                    and stored_in_memory
                     and isinstance(stored_token, str)
-                    and stored_token != self._stored_token
+                    and stored_token != stored_in_memory
                 ):
                     # Another run rotated the session since this one last read or
                     # wrote the file; its token is current, and refreshing would
@@ -438,16 +445,25 @@ class BINGE(Service):
                     # A forced re-import may replace the device too; the token
                     # must travel with the device it was minted for.
                     stored_device = require_string(state.get("device_id"), "session device")
-                    self._install_token(stored_token)
-                    self.device_id = stored_device
-                    self._stored_token = stored_token
-                    if self._token_expiry is None or self._token_expiry > time.time() + _TOKEN_EXPIRY_MARGIN_SECONDS:
+                    with self._token_lock:
+                        self._install_token(stored_token)
+                        self.device_id = stored_device
+                        self._stored_token = stored_token
+                        adopted_fresh = (
+                            self._token_expiry is None
+                            or self._token_expiry > time.time() + _TOKEN_EXPIRY_MARGIN_SECONDS
+                        )
+                    if adopted_fresh:
                         return True
                     # The adopted token is itself expiring: refresh with it.
-                self._install_token(self._request_legacy_token())
-                state["token"] = self.access_token
+                minted = self._request_legacy_token()
+                with self._token_lock:
+                    self._install_token(minted)
+                    access_token = self.access_token
+                state["token"] = access_token
                 self._write_session_state(state)
-                self._stored_token = self.access_token
+                with self._token_lock:
+                    self._stored_token = access_token
                 return True
         except _SessionFileBusyError:
             if lock_wait is None:
@@ -509,22 +525,23 @@ class BINGE(Service):
             # 401-retry path refreshed must not rotate that fresh token out
             # from under the retry's next read.
             with self._token_lock:
-                if self._session_token_stale():
-                    try:
-                        refreshed = self._refresh_session_locked(lock_wait=_HEARTBEAT_LOCK_WAIT_SECONDS)
-                    except _SessionFileLockError as error:
-                        raise RefreshDeferred("Binge session refresh deferred; session file lock failed") from error
-                    except OSError:
-                        # The refresh minted and rotated the token but could not
-                        # persist it. The in-memory token is now the only usable
-                        # bearer (rotation invalidated the previous one server-side);
-                        # the next refresh retries the write.
-                        logging.getLogger("BINGE").warning(
-                            "Binge session file write failed; the refreshed token is held in memory only"
-                        )
-                    else:
-                        if not refreshed:
-                            raise RefreshDeferred("Binge session refresh deferred; another run holds the session file")
+                stale = self._session_token_stale()
+            if stale:
+                try:
+                    refreshed = self._refresh_session_locked(lock_wait=_HEARTBEAT_LOCK_WAIT_SECONDS)
+                except _SessionFileLockError as error:
+                    raise RefreshDeferred("Binge session refresh deferred; session file lock failed") from error
+                except OSError:
+                    # The refresh minted and rotated the token but could not
+                    # persist it. The in-memory token is now the only usable
+                    # bearer (rotation invalidated the previous one server-side);
+                    # the next refresh retries the write.
+                    logging.getLogger("BINGE").warning(
+                        "Binge session file write failed; the refreshed token is held in memory only"
+                    )
+                else:
+                    if not refreshed:
+                        raise RefreshDeferred("Binge session refresh deferred; another run holds the session file")
         return self.access_token
 
     def _session_token_stale(self) -> bool:

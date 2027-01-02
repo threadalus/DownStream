@@ -184,19 +184,19 @@ class HMAX(Service):
         return _PAYLOAD.https_url(template.format(**values), name)
 
     def authenticate(self, cookies: CookieJar | None = None, credential: Credential | None = None) -> None:
-        with self._auth_lock:
-            super().authenticate(cookies, credential)
-            self._auth_lifecycle.ready()
-            if self.config.get("session_file"):
-                self._ensure_fresh_paired_session()
+        super().authenticate(cookies, credential)
+        self._auth_lifecycle.ready()
+        if self.config.get("session_file"):
+            self._ensure_fresh_paired_session()
+            with self._auth_lock:
                 method = "pairing" if self._paired else "cookies"
-                self._auth_lifecycle.authenticated(method)
-                return
+            self._auth_lifecycle.authenticated(method)
+            return
 
-            if not self._authenticate_cookies(cookies, raise_if_rejected=True):
-                raise ValueError("HBO Max authentication cookies must include the st cookie")
-            self._auth_lifecycle.session_present("cookies")
-            self._auth_lifecycle.authenticated("cookies")
+        if not self._authenticate_cookies(cookies, raise_if_rejected=True):
+            raise ValueError("HBO Max authentication cookies must include the st cookie")
+        self._auth_lifecycle.session_present("cookies")
+        self._auth_lifecycle.authenticated("cookies")
 
     def _authenticate_cookies(self, cookies: CookieJar | None = None, *, raise_if_rejected: bool = False) -> bool:
         source = cookies or self.session.cookies
@@ -462,8 +462,9 @@ class HMAX(Service):
         auth_lock = self._auth_lock
         with auth_lock:
             paired = getattr(self, "_paired", False)
-            if paired:
-                repaired = self._ensure_fresh_paired_session()
+        if paired:
+            repaired = self._ensure_fresh_paired_session()
+            with auth_lock:
                 authentication_method = "pairing" if self._paired else "cookies"
                 if self._auth_lifecycle.pending_recovery_method is not None:
                     self._auth_lifecycle.mark_recovery_pending(authentication_method)
@@ -492,8 +493,10 @@ class HMAX(Service):
         def recover(_response: Response) -> str:
             with auth_lock:
                 current_token = getattr(self, "_paired_token", None)
-                if getattr(self, "_paired", False) and (sent_token is None or current_token == sent_token):
-                    self._ensure_fresh_paired_session(force=True, rejected_token=sent_token)
+                repair = getattr(self, "_paired", False) and (sent_token is None or current_token == sent_token)
+            if repair:
+                self._ensure_fresh_paired_session(force=True, rejected_token=sent_token)
+            with auth_lock:
                 return "pairing" if getattr(self, "_paired", False) else "cookies"
 
         return execute_with_auth_retry(
@@ -1125,6 +1128,8 @@ class HMAX(Service):
                 and playready_level == self.playready_security_level
                 else (cache_key,)
             )
+            title_data: object = None
+            edit_id: object = None
             with self._license_url_lock:
                 for key in lookup_keys:
                     cached = raw_urls.get(key)
@@ -1142,11 +1147,15 @@ class HMAX(Service):
                 edit_id = track_data.get("hmax_edit_id")
                 if edit_id is None and isinstance(title_data, dict):
                     edit_id = title_data.get("edit_id")
-                url = self._playback_license_url(
-                    require_string(edit_id, "edit ID"),
-                    drm_system,
-                    playready_security_level=playready_level,
-                )
+            url = self._playback_license_url(
+                require_string(edit_id, "edit ID"),
+                drm_system,
+                playready_security_level=playready_level,
+            )
+            with self._license_url_lock:
+                cached = raw_urls.get(cache_key)
+                if cached is not None:
+                    return self._license_url(cached)
                 raw_urls[cache_key] = url
                 if isinstance(title_data, dict):
                     title_urls = title_data.setdefault("hmax_license_urls", {})

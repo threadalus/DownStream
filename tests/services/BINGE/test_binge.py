@@ -1143,6 +1143,47 @@ def test_token_refresh_is_sent_once_without_core_retries(tmp_path: Path) -> None
     assert (request["timeout"], request.get("max_retries")) == (30, 0)
 
 
+def test_refresh_session_does_not_hold_token_lock_during_http(tmp_path: Path) -> None:
+    held_during_http: list[bool] = []
+    refreshed_token = fake_jwt(user="user-id", exp=4_000_000_000)
+    session = FakeSession()
+    session.add("POST", REFRESH_URL, FakeResponse({"AuthToken": {"Token": refreshed_token}}))
+    service = make_service("movie-id", session)
+    make_session_file(tmp_path, service)
+    real_request = session.request
+
+    def observing_request(method: str, url: str, **kwargs: object) -> FakeResponse:
+        held_during_http.append(service._token_lock.locked())
+        return real_request(method, url, **kwargs)
+
+    session.request = observing_request  # type: ignore[method-assign]
+
+    service._refresh_session()
+
+    assert held_during_http == [False]
+    assert service.access_token == refreshed_token
+
+
+def test_session_token_refresh_does_not_hold_token_lock_during_http(tmp_path: Path) -> None:
+    held_during_http: list[bool] = []
+    refreshed_token = fake_jwt(user="user-id", exp=4_000_000_000)
+    session = FakeSession()
+    session.add("POST", REFRESH_URL, FakeResponse({"AuthToken": {"Token": refreshed_token}}))
+    service = make_service("movie-id", session)
+    make_session_file(tmp_path, service)
+    service._token_expiry = time.time() + 30
+    real_request = session.request
+
+    def observing_request(method: str, url: str, **kwargs: object) -> FakeResponse:
+        held_during_http.append(service._token_lock.locked())
+        return real_request(method, url, **kwargs)
+
+    session.request = observing_request  # type: ignore[method-assign]
+
+    assert service._session_token() == refreshed_token
+    assert held_during_http == [False]
+
+
 def test_get_titles_maps_all_show_seasons_and_episodes() -> None:
     session = FakeSession()
     session.add(
