@@ -213,22 +213,40 @@ function collectSourceFiles(dir) {
   return files;
 }
 
-test('frontend/src forbids broad eslint-disable directives', () => {
-  assert.match('/* eslint-disable @typescript-eslint/require-await */', BLOCK_ESLINT_DISABLE_RE);
-  assert.match('/*\n  eslint-disable @typescript-eslint/require-await */', BLOCK_ESLINT_DISABLE_RE);
-  assert.match('// eslint-disable @typescript-eslint/require-await', BLOCK_ESLINT_DISABLE_RE);
-  assert.doesNotMatch('// eslint-disable-next-line no-control-regex', BLOCK_ESLINT_DISABLE_RE);
-  assert.doesNotMatch('/* eslint-disable-next-line no-control-regex */', BLOCK_ESLINT_DISABLE_RE);
-  assert.doesNotMatch('/* normal comment */\n// eslint-disable-next-line no-control-regex', BLOCK_ESLINT_DISABLE_RE);
-
+function findBroadEslintDisableHits(dir) {
   const hits = [];
-  for (const file of collectSourceFiles(FRONTEND_SRC)) {
+  for (const file of collectSourceFiles(dir)) {
     const content = fs.readFileSync(file, 'utf8');
     for (const match of content.matchAll(new RegExp(BLOCK_ESLINT_DISABLE_RE, 'g'))) {
       const line = content.slice(0, match.index).split('\n').length;
-      hits.push(`${path.relative(FRONTEND_SRC, file)}:${line}`);
+      hits.push(`${path.relative(dir, file)}:${line}`);
     }
   }
+  return hits;
+}
+
+test('frontend/src forbids broad eslint-disable directives', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'broad-eslint-disable-test-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'fixture.ts'),
+      [
+        '/* eslint-disable @typescript-eslint/require-await */',
+        '/*',
+        '  eslint-disable foo */',
+        '// eslint-disable bar',
+        '// eslint-disable-next-line no-control-regex',
+        '/* eslint-disable-next-line no-control-regex */',
+        '/* normal comment */',
+        '// eslint-disable-next-line no-control-regex',
+      ].join('\n') + '\n',
+    );
+    assert.deepEqual(findBroadEslintDisableHits(tmpDir), ['fixture.ts:1', 'fixture.ts:2', 'fixture.ts:4']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const hits = findBroadEslintDisableHits(FRONTEND_SRC);
   assert.deepEqual(
     hits,
     [],
