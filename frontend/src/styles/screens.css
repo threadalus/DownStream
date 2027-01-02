@@ -1,3 +1,15 @@
+[data-screen~="home"] {
+  /* Styled in library.css */
+}
+
+[data-screen~="series"] {
+  /* Styled in library.css */
+}
+
+[data-screen~="inbox"] {
+  /* Inbox redirects to the notifications bell. */
+}
+
 [data-screen~="detail"] {
   /* A series' screens (#451): hero, episodes and upgrades (#497). */
   [data-k="health"] > .group { margin-top: var(--s6); }
@@ -250,6 +262,10 @@
   /* Movies (#132): the shelf of Series and the hero of a series' screens, for Radarr's movies. */
   .hero + :is(.callout, [data-err]) { margin-top: var(--s5); } [data-setup] > .stack { margin-top: var(--s5); }
   :is([data-found], [data-setup]) > .fnote { margin-top: var(--s3); } [data-found] > .empty { padding-block: var(--s5); }
+}
+
+[data-screen~="schedule"] {
+  /* Styled in schedule-setup.css */
 }
 
 [data-screen~="downloads"] {
