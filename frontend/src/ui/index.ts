@@ -85,7 +85,6 @@ export {
 } from './AvailabilityParts';
 export {
   DecisionView,
-  ProfilePreview,
   ProfileReportSection,
   ProfileReviewSheet,
   buildDownloadGroups,
@@ -97,7 +96,6 @@ export {
   type ProfileDecision,
   type ProfileFailure,
   type ProfilePart,
-  type ProfilePreviewProps,
   type ProfileReport,
   type ProfileReportSectionProps,
   type ProfileReviewSheetProps,
