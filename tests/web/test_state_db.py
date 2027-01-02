@@ -486,28 +486,6 @@ def test_migrate_store_validates_row_counts_and_is_idempotent(tmp_path: Path, ca
         db.close()
 
 
-def test_backup_to_produces_consistent_private_snapshot(tmp_path: Path):
-    db = StateDB(tmp_path / "state.db")
-    try:
-        with db.write() as conn:
-            db.bump_revision(conn, "runs")
-            db.bump_revision(conn, "runs")
-        dest = tmp_path / "backups" / "state-copy.db"
-        out = db.backup_to(dest)
-        assert out == dest
-        assert dest.exists()
-        if os.name != "nt":
-            assert _mode(dest) == 0o600
-        snap = sqlite3.connect(dest)
-        try:
-            assert snap.execute("PRAGMA quick_check(1)").fetchall() == [("ok",)]
-            assert snap.execute("SELECT rev FROM store_revisions WHERE store='runs'").fetchone()[0] == 2
-        finally:
-            snap.close()
-    finally:
-        db.close()
-
-
 def test_dead_thread_pruning_and_cross_thread_close(tmp_path: Path):
     db = StateDB(tmp_path / "state.db")
     try:
@@ -623,16 +601,6 @@ def test_state_db_cleanup_ctx_releases_refcount_when_migrate_raises(tmp_path: Pa
 
     asyncio.run(run())
     assert db._active_users == 0
-
-
-def test_backup_to_rejects_live_database_path(tmp_path: Path):
-    db_path = tmp_path / "state.db"
-    db = StateDB(db_path)
-    try:
-        with pytest.raises(StateDBError, match="must not overwrite"):
-            db.backup_to(db_path)
-    finally:
-        db.close()
 
 
 def test_proc_mounts_decodes_octal_escapes(tmp_path: Path, monkeypatch):
@@ -755,8 +723,6 @@ def test_cache_entries_crud_chunked_reads_and_revisions(tmp_path: Path):
         assert db.delete_cache_entry("demo_cache", "0") is True
         assert db.delete_cache_entry("demo_cache", "0") is False
         assert db.get_cache_entry("demo_cache", "0") is None
-        assert db.clear_cache_store("demo_cache") == 619
-        assert db.get_cache_entries("demo_cache") == {}
     finally:
         db.close()
 
@@ -935,7 +901,7 @@ def test_runs_crud_incremental_rev_and_indexed_queries(tmp_path: Path):
         assert db.get_run(card1["id"]) == card1
         assert db.has_unconfirmed_runs() is True
         assert db.find_run_backend_by_job_id("job-1") == "worker-1"
-        assert [c["id"] for c in db.list_runs_by_episode(101, "S01E01", ascending=True)] == [
+        assert [c["id"] for _, c in db.list_runs_by_episode_with_ids(101, "S01E01", ascending=True)] == [
             card1["id"],
             card2["id"],
         ]
@@ -988,7 +954,7 @@ def test_episode_lookups_ignore_newer_history_from_a_retired_library(tmp_path: P
         db.upsert_runs([(c["id"], c) for c in (current, retired)])
 
         assert db.list_recent_runs(1) == [retired]
-        assert db.list_runs_by_episode(101, "S01E01") == [current]
+        assert [c for _, c in db.list_runs_by_episode_with_ids(101, "S01E01")] == [current]
         assert db.latest_run_for_episode(501) == current
         assert db.latest_runs_for_episodes([501]) == {501: current}
     finally:

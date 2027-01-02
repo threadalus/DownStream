@@ -151,10 +151,8 @@ def test_isolated_job_coordinators_do_not_share_state(tmp_path: Path):
     assert coord_b.is_paused(admitted.job_id) is True
     assert coord_a.is_paused(admitted.job_id) is False
 
-    snap_a = coord_a.queue_snapshot()
-    snap_b = coord_b.queue_snapshot()
-    assert snap_a.reserved_batches == frozenset({"batch-1", "batch-2"})
-    assert snap_b.paused_batches == frozenset({admitted.job_id})
+    assert coord_a.reserved_starts == {"batch-1", "batch-2"}
+    assert coord_b.paused_jobs == {admitted.job_id}
 
 
 def test_coordinator_download_slot_fairness_and_cancellation(tmp_path: Path):
@@ -230,7 +228,7 @@ def test_coordinator_reconcile_startup_restores_pause_state(tmp_path: Path):
     records = fresh.reconcile_startup(lambda _job, _child: jobs.AttemptObservation("missing"))
     assert len(records) == 1
     assert fresh.is_paused(admitted.job_id) is True
-    assert admitted.job_id in fresh.queue_snapshot().paused_batches
+    assert admitted.job_id in fresh.paused_jobs
 
 
 @pytest.mark.parametrize("cancel", [True, False], ids=["cancelled", "unchanged"])

@@ -435,14 +435,6 @@ class FakeSonarr:
         bucket.append(item)
         return copy.deepcopy(item)
 
-    def delete_connection(self, target: SonarrTarget, connection_id: int) -> None:
-        handler = self._record_and_check("delete_connection", target, connection_id=connection_id)
-        if handler is not None:
-            handler(target, connection_id)
-            return
-        bucket = self._connections
-        self._connections = [item for item in bucket if item.get("id") != int(connection_id)]
-
     def get(
         self,
         target: SonarrTarget,

@@ -27,7 +27,6 @@ import os
 import re
 import sqlite3
 import stat
-import tempfile
 import threading
 import uuid
 import weakref
@@ -38,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
-from downstream.web.files import FSYNC_UNSUPPORTED_ERRNOS, PRIVATE, fsync_directory, fsync_file
+from downstream.web.files import FSYNC_UNSUPPORTED_ERRNOS, PRIVATE, fsync_directory
 
 log = logging.getLogger("downstream.web.state_db")
 
@@ -1091,13 +1090,6 @@ class StateDB:
                     deleted += cur.rowcount
         return deleted
 
-    def clear_cache_store(self, store: str) -> int:
-        with self.write() as conn:
-            cur = conn.execute("DELETE FROM cache_entries WHERE store = ?", (store,))
-            if cur.rowcount:
-                self.bump_revision(conn, store)
-            return int(cur.rowcount)
-
     def migrate_json_dict_cache(
         self,
         store: str,
@@ -1736,22 +1728,6 @@ class StateDB:
                     results.append((str(run_id), parsed))
         return results
 
-    def list_runs_by_episode(
-        self,
-        tvdb_id: int,
-        sxxeyy: str,
-        *,
-        ascending: bool = True,
-    ) -> list[dict[str, Any]]:
-        return [
-            card
-            for _, card in self.list_runs_by_episode_with_ids(
-                tvdb_id,
-                sxxeyy,
-                ascending=ascending,
-            )
-        ]
-
     def list_runs_by_batches(self, batches: Sequence[str]) -> list[dict[str, Any]]:
         unique_batches = list(dict.fromkeys(str(b) for b in batches if b))
         if not unique_batches:
@@ -2321,41 +2297,6 @@ class StateDB:
             migrators = tuple(self._migrators)
         for _name, fn in migrators:
             fn(self)
-
-    def backup_to(self, dest_path: Path) -> Path:
-        """Create a consistent, owner-only (``0o600``) online SQLite snapshot at ``dest_path``."""
-        self.ensure_ready()
-        if dest_path.resolve(strict=False) == self.path:
-            raise StateDBError(f"Backup destination {dest_path} must not overwrite the live state database")
-        try:
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{dest_path.name}.", suffix=".tmp", dir=dest_path.parent)
-            os.close(fd)
-        except OSError as exc:
-            raise StateDBError(f"Cannot prepare backup destination {dest_path}: {exc}") from exc
-        tmp = Path(tmp_name)
-        _chmod_private(tmp)
-        dst_conn: sqlite3.Connection | None = None
-        try:
-            dst_conn = sqlite3.connect(tmp, isolation_level=None)
-            with self.read() as src_conn:
-                src_conn.backup(dst_conn)
-            dst_conn.close()
-            dst_conn = None
-            _chmod_private(tmp)
-            fsync_file(tmp)
-            os.replace(tmp, dest_path)
-            _chmod_private(dest_path)
-            fsync_directory(dest_path.parent, ignore_errnos=FSYNC_UNSUPPORTED_ERRNOS)
-            return dest_path
-        except sqlite3.Error as exc:
-            raise _wrap_sqlite_error(exc, f"Backup of {self.path} to {dest_path} failed") from exc
-        finally:
-            if dst_conn is not None:
-                _close_connections((dst_conn,))
-            if tmp.exists():
-                with contextlib.suppress(OSError):
-                    tmp.unlink()
 
     def _close_locked(self) -> None:
         self._pool.close_all()

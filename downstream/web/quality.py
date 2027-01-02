@@ -13,7 +13,6 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 # Two- and three-letter codes of the same language, as mkvmerge may write them (fre/fra/fr).
-# mkvmerge's older three-letter language codes, as the two-letter ones --a-lang and the page use
 LANGS = {
     "fre": "fr",
     "fra": "fr",
@@ -109,9 +108,6 @@ _CODEC_ALIASES: dict[str, str] = {
 _TOKEN_SPLIT_RE = re.compile(r"[,\s]+")
 
 
-# ---- Normalization ----
-
-
 def norm_codec_name(value: object) -> str:
     """Normalize a video codec string to Downloader's canonical short name."""
     return _codec_name(str(value or ""))
@@ -160,9 +156,6 @@ def _validate_step(step: int | None, name: str = "ladder_step") -> int | None:
     if isinstance(step, bool) or not isinstance(step, int) or step < 1:
         raise ValueError(f"{name} must be a 1-indexed positive integer or None, got {step!r}")
     return step
-
-
-# ---- Track metrics & canonical ranking keys ----
 
 
 def eq_height(track: Mapping[str, Any] | None) -> int:
@@ -269,9 +262,6 @@ def best_track_from_quality(quality_data: Mapping[str, Any] | None) -> dict[str,
     if layers:
         track["layers"] = layers
     return track
-
-
-# ---- Request filtering & track selection ----
 
 
 def parts_satisfy_hybrid(parts: Sequence[Mapping[str, Any]], *, generate_dv: bool = False) -> bool:
@@ -459,9 +449,6 @@ def first_language(order: Sequence[str], tracks: Sequence[Mapping[str, Any]]) ->
     return None
 
 
-# ---- Ladder evaluation (1-indexed everywhere) ----
-
-
 def fits(step: Mapping[str, Any], track: Mapping[str, Any]) -> bool:
     """Return True when ``track`` satisfies ``step``'s codec, range, height, and bitrate constraints."""
     height = eq_height(track)
@@ -638,9 +625,6 @@ def map_tracks_to_ladder(
     else:
         scoped = raw_parts
     return climb(shared_ladder, scoped, generate_dv)
-
-
-# ---- Label formatting & track summaries ----
 
 
 def step_label(step: Mapping[str, Any]) -> str:
@@ -843,9 +827,6 @@ def evaluate_season_quality(
     best = best_track_from_quality(quality_data)
     label = str(quality_data.get("video") or "") or track_label(best)
     return None, best, label
-
-
-# ---- Canonical candidate ranking & upgrade comparison ----
 
 
 def candidate_rank_key(

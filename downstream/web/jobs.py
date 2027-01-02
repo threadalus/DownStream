@@ -1979,9 +1979,6 @@ class JobStore:
     def load(self) -> tuple[DownstreamJob, ...]:
         return self._load_document().jobs
 
-    def is_paused_all(self) -> bool:
-        return self._load_document().paused_all
-
     def pause_state(self) -> tuple[bool, tuple[str, ...]]:
         document = self._load_document()
         return document.paused_all, document.paused_job_ids

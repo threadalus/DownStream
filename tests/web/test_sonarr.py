@@ -186,7 +186,6 @@ def test_http_client_manual_import_and_webhook_connections():
     responses.get(f"{URL}/api/v5/connection/schema", json=[{"implementation": "Webhook", "fields": []}])
     responses.post(f"{URL}/api/v5/connection", json={"id": 8, "name": "DownStream"})
     responses.put(f"{URL}/api/v5/connection/8", json={"id": 8, "name": "DownStream"})
-    responses.delete(f"{URL}/api/v5/connection/8", status=200, body="")
 
     assert client.manual_import_candidates(target, "/dl")[0]["path"] == "/dl/S01E01.mkv"
     cmd = client.manual_import(target, [{"path": "/dl/S01E01.mkv", "seriesId": 1, "episodeIds": [5]}])
@@ -198,8 +197,6 @@ def test_http_client_manual_import_and_webhook_connections():
     assert client.connection_schema(target)[0]["implementation"] == "Webhook"
     assert client.create_connection(target, {"name": "DownStream"})["id"] == 8
     assert client.update_connection(target, 8, {"name": "DownStream"})["id"] == 8
-    client.delete_connection(target, 8)
-    assert responses.calls[-1].request.method == "DELETE"
 
 
 # ---- Error classification ----

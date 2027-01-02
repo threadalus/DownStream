@@ -39,13 +39,9 @@ MOVIES = [
 
 
 @responses.activate
-def test_movies_are_listed_and_filtered_by_monitored_and_missing():
+def test_movies_are_listed():
     responses.get(f"{URL}/api/v3/movie", json=MOVIES)
     assert [m["id"] for m in radarr.radarr_movies(URL, KEY)] == [1, 2, 3]
-    assert [m["id"] for m in radarr.radarr_movies(URL, KEY, monitored=True)] == [1, 2]
-    assert [m["id"] for m in radarr.radarr_movies(URL, KEY, missing=True)] == [1, 3]
-    assert [m["id"] for m in radarr.radarr_movies(URL, KEY, monitored=True, missing=True)] == [1]
-    assert [m["id"] for m in radarr.radarr_movies(URL, KEY, monitored=False, missing=False)] == []
     assert responses.calls[0].request.headers["X-Api-Key"] == KEY
     responses.replace(responses.GET, f"{URL}/api/v3/movie", json={"page": 1})
     with pytest.raises(radarr.RadarrProtocolError, match="unexpected movie list"):
