@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 import sys
@@ -11,6 +10,7 @@ import pytest
 
 from tests.downloader.admission import refusal
 from downstream.downloader.commands.dl import dl
+from downstream.downloader.core.api.openapi import openapi_paths
 from downstream.downloader.core.config import WORKER_CONFIG_ENV, config
 from downstream.downloader.core.dl_options import (
     DEFAULT_DOWNLOAD_PARAMS,
@@ -32,11 +32,8 @@ def test_the_table_decides_every_dl_option():
     assert set(cast_dl_params(dl.cli, {})) == cli_names - CLI_ONLY
 
 
-ROOT = Path(__file__).parents[4]
-HOOK_SPEC = importlib.util.spec_from_file_location("download_fields", ROOT / "docs/downloader/hooks/download_fields.py")
-assert HOOK_SPEC and HOOK_SPEC.loader
-download_fields = importlib.util.module_from_spec(HOOK_SPEC)
-HOOK_SPEC.loader.exec_module(download_fields)
+def download_request_schema():
+    return openapi_paths()["/api/download"]["post"]["requestBody"]["content"]["application/json"]["schema"]
 
 
 @pytest.mark.parametrize(
@@ -225,7 +222,7 @@ def test_the_worker_keeps_the_code_of_an_api_error(tmp_path, monkeypatch):
 def test_the_openapi_yaml_documents_each_api_dl_option_with_its_default():
     """The download request body documents every dl option the API takes, with its API default, beside its own
     request keys. A missing default reads as null."""
-    properties = download_fields.request_schema()["properties"]
+    properties = download_request_schema()["properties"]
     assert DEFAULT_DOWNLOAD_PARAMS.keys() <= properties.keys()
     assert properties.keys() - DEFAULT_DOWNLOAD_PARAMS.keys() == {
         "service",
@@ -274,4 +271,4 @@ def test_nullable_audio_filters_clear_worker_defaults(monkeypatch, name, default
     cleared = job_spec({**body, name: None}, None, None).params
     assert cleared[name] is None and name in cleared["client_keys"]
     assert refusal({"abitrate": 384, "abitrate_range": "128-256"})
-    assert download_fields.request_schema()["properties"][name].get("nullable") is True
+    assert download_request_schema()["properties"][name].get("nullable") is True

@@ -1,6 +1,6 @@
 # OpenAPI 3.0 path-operation definitions for DownStream REST API.
 # Assembled into a full OpenAPI 3.0.0 document with live version metadata by
-# downstream.downloader.core.api.openapi and read directly by docs/downloader/hooks/download_fields.py.
+# downstream.downloader.core.api.openapi.
 paths:
   /api/health:
     get:

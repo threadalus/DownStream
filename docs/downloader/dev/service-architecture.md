@@ -12,8 +12,9 @@ and the request and HTTP session objects wired up for you at construction time.
     [CLI reference](../guide/cli-reference.md) instead. If you write or read a
     service plugin, this page explains what each object is and how the pieces connect.
     For a guided, step-by-step walkthrough, see [Creating a Service](creating-a-service.md).
-    For exact signatures, see the auto-generated [Service API](../reference/api/service.md),
-    [Titles API](../reference/api/titles.md), and [Tracks API](../reference/api/tracks.md).
+    For exact signatures, see [`Service`](../../../downstream/downloader/core/service.py),
+    the [`titles`](../../../downstream/downloader/core/titles/) package, and the
+    [`tracks`](../../../downstream/downloader/core/tracks/) package.
 
 ## The shape of a download
 
@@ -452,7 +453,7 @@ needs: `get_widevine_service_certificate`, `get_widevine_license`, `get_playread
 `get_clearkey_license`. Each one gets `challenge`, `title` and `track` as keyword arguments, and
 returns the licence as the server gives it, without decoding it. The base `get_playready_license` calls
 `get_widevine_license`, and the base `get_clearkey_license` returns `None`, so that the framework
-POSTs the challenge to the manifest `Laurl`. The [Service API](../reference/api/service.md) gives the
+POSTs the challenge to the manifest `Laurl`. [`Service`](../../../downstream/downloader/core/service.py) gives the
 signature and the return type of each callback.
 
 A licence callback can also declare optional keyword arguments. `get_widevine_license` can ask for
@@ -558,7 +559,7 @@ in-process cache of content keys and the configured **key vaults**. The CDM make
 for an unresolved KID, and the framework writes newly licensed keys back to
 every vault. This is why the same content key is rarely re-licensed twice. Users configure
 all of this in [DRM and CDM](../guide/drm-and-cdm.md) and
-[Key vaults](../guide/vaults.md). The [DRM API reference](../reference/api/drm.md) gives
+[Key vaults](../guide/vaults.md). The [`drm`](../../../downstream/downloader/core/drm/) package gives
 the API surface.
 
 ### Dolby Vision and hybrid
@@ -610,7 +611,7 @@ prepared, all derived from the Click context (`ctx`) that `dl` passes in.
 ## Where to go next
 
 - **[Creating a Service](creating-a-service.md)**: a guided walkthrough that builds on this model.
-- **[Service API](../reference/api/service.md)**: exact signatures for the `Service` base class.
-- **[Titles API](../reference/api/titles.md)** and **[Tracks API](../reference/api/tracks.md)**: the full object reference.
-- **[DRM API](../reference/api/drm.md)**: the DRM and CDM classes in detail.
+- **[`Service`](../../../downstream/downloader/core/service.py)**: signatures for the `Service` base class.
+- **[`titles`](../../../downstream/downloader/core/titles/)** and **[`tracks`](../../../downstream/downloader/core/tracks/)**: the title and track models.
+- **[`drm`](../../../downstream/downloader/core/drm/)**: the DRM and CDM classes.
 - **[Downloading](../guide/downloading.md)**: how the flags a user passes map onto track selection.
