@@ -1,7 +1,9 @@
+import { QueryObserver } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createAppRuntime } from '../app/AppRuntimeContext';
 import { resolveRouteMeta } from '../app/routeMeta';
+import { moviesQueryOptions, queryKeys, unlessAskedAhead } from '../query/index';
 import { createAppRouter, parsePlainSearch, stringifyPlainSearch } from './router';
 
 describe('plain URLSearchParams search codec', () => {
@@ -145,7 +147,7 @@ describe('first visit', () => {
     onTestFinished(() => { runtime.dispose(); vi.unstubAllGlobals(); });
     runtime.session.enterApp();
     const router = createAppRouter({ runtime, history: createMemoryHistory({ initialEntries: ['/movies'] }) });
-    return { router, asked: () => asked.filter((url) => url === '/api/movies').length };
+    return { router, runtime, asked: () => asked.filter((url) => url === '/api/movies').length };
   }
 
   it('asks for the movies while the screen loads, once', async () => {
@@ -154,6 +156,28 @@ describe('first visit', () => {
     expect(asked()).toBe(1);
     await router.navigate({ to: '/movies', search: { again: '1' } });
     expect(asked()).toBe(1);
+  });
+
+  it('leaves the screen nothing to ask for on the first visit, and lets it ask on the next', async () => {
+    const { router, runtime, asked } = visit();
+    const { queryClient } = runtime;
+    const mountScreen = async () => {
+      const leave = new QueryObserver(queryClient, {
+        ...moviesQueryOptions(runtime.http),
+        queryFn: () => runtime.fetchMovies(),
+        refetchOnMount: unlessAskedAhead(queryClient),
+      }).subscribe(() => {});
+      await vi.waitFor(() => { expect(queryClient.isFetching()).toBe(0); });
+      leave();
+    };
+    await router.load();
+    await vi.waitFor(() => { expect(queryClient.getQueryData(queryKeys.movies)).toBeDefined(); });
+    await mountScreen();
+    expect(asked()).toBe(1);
+    await router.navigate({ to: '/settings' });
+    await router.navigate({ to: '/movies' });
+    await mountScreen();
+    expect(asked()).toBe(2);
   });
 
   it('preloads the code without asking for the data', async () => {

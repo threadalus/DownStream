@@ -51,6 +51,22 @@ describe('query client, keys, and active sign-in lock', () => {
     expect(reads).toBe(3);
   });
 
+  it('asks again as the screen mounts when the request sent ahead failed', async () => {
+    const client = createAppQueryClient();
+    let reads = 0;
+    const options = {
+      queryKey: ['ahead'],
+      queryFn: () => (++reads === 1 ? Promise.reject(new Error('down')) : Promise.resolve(reads)),
+    };
+    beginVisit(client);
+    askAhead(client, options);
+    await vi.waitFor(() => { expect(client.getQueryState(options.queryKey)?.status).toBe('error'); });
+    const leave = new QueryObserver(client, { ...options, refetchOnMount: unlessAskedAhead(client) }).subscribe(() => {});
+    await vi.waitFor(() => { expect(client.getQueryData(options.queryKey)).toBe(2); });
+    leave();
+    expect(reads).toBe(2);
+  });
+
   it('identifies sign-in exclusive endpoints accurately', () => {
     expect(isSignInExclusivePath('/api/busy')).toBe(true);
     expect(isSignInExclusivePath('/api/status?auth=1')).toBe(true);

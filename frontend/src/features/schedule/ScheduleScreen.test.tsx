@@ -51,7 +51,7 @@ const mockRuntime = {
   },
 };
 
-const mockAppStateResult = { state: mockState, hasRadarr: true };
+const mockAppStateResult: { state: typeof mockState | undefined; hasRadarr: boolean } = { state: mockState, hasRadarr: true };
 
 const mockNavigation = {
   goBackTo: mockGoBackTo,
@@ -135,6 +135,23 @@ afterEach(() => {
 });
 
 describe('ScheduleScreen', () => {
+  it.each([
+    ['skips them without Radarr', mockState, false, false],
+    ['reads them with Radarr', mockState, true, true],
+    ['reads them before it knows', undefined, false, true],
+  ])('asks for movies only when Radarr may have some: %s', async (_name, state, hasRadarr, asked) => {
+    Object.assign(mockAppStateResult, { state, hasRadarr });
+    requestMock.mockImplementation((path) => Promise.resolve(path.startsWith('/api/calendar') ? [] : { nextSync: '', missing: [], movies: [] }));
+    try {
+      mountScreen();
+      await flush();
+      expect(requestMock.mock.calls.some(([path]) => path === '/api/movies')).toBe(asked);
+      expect(requestMock).toHaveBeenCalledWith('/api/schedule', expect.anything());
+    } finally {
+      Object.assign(mockAppStateResult, { state: mockState, hasRadarr: true });
+    }
+  });
+
   it('preserves state across Day/Week toggles, jumps day on filter change, and recovers from Radarr outage', async () => {
     const todayKey = localDayKey(Date.now());
     const day0 = new Date();
