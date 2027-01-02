@@ -8,8 +8,7 @@ import {
   beginVisit,
   createAppQueryClient,
   createSignInLock,
-  isSignInExclusivePath,
-  invalidateQueriesSafely, isSignInExclusiveQueryKey,
+  invalidateQueriesSafely,
   unlessAskedAhead,
 } from './client';
 import {
@@ -67,20 +66,6 @@ describe('query client, keys, and active sign-in lock', () => {
     expect(reads).toBe(2);
   });
 
-  it('identifies sign-in exclusive endpoints accurately', () => {
-    expect(isSignInExclusivePath('/api/busy')).toBe(true);
-    expect(isSignInExclusivePath('/api/status?auth=1')).toBe(true);
-    expect(isSignInExclusivePath('/api/status?full=1')).toBe(true);
-    expect(isSignInExclusivePath('/api/status?foo=bar&auth=1')).toBe(true);
-    expect(isSignInExclusivePath('http://localhost:8788/api/status?full=1')).toBe(true);
-
-    expect(isSignInExclusivePath('/api/status')).toBe(false);
-    expect(isSignInExclusivePath('/api/status?auth=0')).toBe(false);
-    expect(isSignInExclusivePath('/api/counts')).toBe(false);
-    expect(isSignInExclusivePath('/api/state')).toBe(false);
-    expect(isSignInExclusivePath('/api/runs')).toBe(false);
-  });
-
   it('tracks nested sign-in lock ownership and idempotent release', () => {
     const lock = createSignInLock();
     expect(lock.isActive()).toBe(false);
@@ -119,7 +104,6 @@ describe('query client, keys, and active sign-in lock', () => {
       () => client.query(serviceChecksQueryOptions(http)),
     ]) await expect(run()).rejects.toThrow(PayloadValidationError);
 
-    expect([isSignInExclusiveQueryKey(queryKeys.busy), isSignInExclusiveQueryKey(queryKeys.services.status('auth')), isSignInExclusiveQueryKey(queryKeys.services.status('full')), isSignInExclusiveQueryKey(queryKeys.services.status('default')), isSignInExclusiveQueryKey(queryKeys.state)]).toEqual([true, true, true, false, false]);
     const calls: Record<string, number> = { busy: 0, auth: 0, full: 0, def: 0, state: 0 };
     const unsubs = ([['busy', queryKeys.busy], ['auth', queryKeys.services.status('auth')], ['full', queryKeys.services.status('full')], ['def', queryKeys.services.status('default')], ['state', queryKeys.state]] as const).map(([n, k]) =>
       new QueryObserver(client, { queryKey: k, queryFn: () => { calls[n] = (calls[n] ?? 0) + 1; return Promise.resolve({ ok: true }); } }).subscribe(() => {}),

@@ -6,7 +6,8 @@ import {
   type DownloadPreviewBody,
   type ProfileReport,
 } from '../../ui/index';
-import { useProfilePreviewMutation, useSeriesDownloadMutation } from './queries';
+import { useProfilePreviewMutation } from '../downloads/downloadMutations';
+import { useSeriesDownloadMutation } from './queries';
 import { asAppState } from './seriesHelpers';
 
 export interface AskDownloadOptions {
@@ -35,7 +36,7 @@ interface PendingReview {
 
 export function useDownloadAsk() {
   const runtime = useAppRuntime();
-  const { mutateAsync: preview } = useProfilePreviewMutation(runtime.http);
+  const { mutateAsync: preview } = useProfilePreviewMutation(runtime);
   const { mutateAsync: download } = useSeriesDownloadMutation(runtime);
   const { state: rawState, svc } = useAppState();
   const state = asAppState(rawState);
