@@ -77,9 +77,6 @@ class TimeoutHTTPAdapter(HTTPAdapter):
         return super().send(request, *args, **kwargs)
 
 
-DEFAULT_IMPERSONATE = rnet.Impersonate.Chrome131
-
-
 def resolve_impersonate(browser: str) -> rnet.Impersonate:
     """Change a browser string to an rnet.Impersonate preset.
 

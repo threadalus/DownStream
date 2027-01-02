@@ -389,9 +389,7 @@ async def session_bad_key_handler(data: BadKeyReport, session_id: str, policy: K
     async with session.lock:
         if session.served_keys.get(kid) is served:
             session.served_keys.pop(kid, None)
-    log.warning(
-        f"Client proved {kid}:{served_key} from vault {sanitize_log(source)} wrong, flagged in the server vaults"
-    )
+    log.warning(f"Client proved {kid} from vault {sanitize_log(source)} wrong, flagged in the server vaults")
     return web.json_response({"flagged": True})
 
 

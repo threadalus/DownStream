@@ -132,7 +132,7 @@ def test_encrypted_ism_rung_gets_the_exported_keys(tmp_path: Path, monkeypatch: 
     install_batch(svc, movie)
 
     other = min(tracks.videos, key=lambda t: t.bitrate or 0)
-    assert svc.track_is_encrypted(other), "an ISM ProtectionHeader means the rung is encrypted"
+    assert svc.track_kids(other) is not None, "an ISM ProtectionHeader means the rung is encrypted"
     assert other.drm and other.drm[0].content_keys, "the unlicensed rung never received the exported key"
 
 

@@ -112,8 +112,6 @@ class SEVEN(Service):
             self.title_path, self.episode_id = self.parse_title_url(title)
         else:
             self.title_path, self.episode_id = "", None
-        self._widevine_license_url: str | None = None
-        self._playready_license_url: str | None = None
         self.drm_system = "playready" if is_playready_cdm(getattr(ctx.obj, "cdm", None)) else "widevine"
         self._auth_api_key: str | None = None
         self._auth_token: str | None = None
@@ -590,8 +588,6 @@ class SEVEN(Service):
         if dash_source:
             wv_url = self._key_system_url(dash_source, "com.widevine.alpha")
             pr_url = self._key_system_url(dash_source, "com.microsoft.playready")
-            self._widevine_license_url = wv_url
-            self._playready_license_url = pr_url
             if dash_source.get("key_systems") is not None and self.drm_system == "widevine" and wv_url is None:
                 raise ValueError("7plus returned invalid Widevine key system")
             tracks = load_manifest_tracks(
@@ -641,23 +637,23 @@ class SEVEN(Service):
             return None
         return _PAYLOAD.https_url(require_object(entry, "key system").get("license_url"), "licence")
 
-    def _resolve_license_url(self, title: Title_T, system: str, fallback: str | None) -> str | None:
+    def _resolve_license_url(self, title: Title_T, system: str) -> str | None:
         title_id = getattr(title, "id", None)
         by_title = getattr(self, "_license_urls_by_title", None)
         if title_id is not None and isinstance(by_title, dict):
             entry = by_title.get(str(title_id))
             if isinstance(entry, dict) and isinstance(entry.get(system), str):
                 return entry[system]
-        return fallback
+        return None
 
     def get_widevine_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
-        url = self._resolve_license_url(title, "widevine", self._widevine_license_url)
+        url = self._resolve_license_url(title, "widevine")
         if not url:
             raise RuntimeError("7plus did not provide a Widevine licence URL")
         return self._post_license(url, challenge, {"Content-Type": "application/octet-stream"})
 
     def get_playready_license(self, *, challenge: bytes, title: Title_T, track: AnyTrack) -> bytes:
-        url = self._resolve_license_url(title, "playready", self._playready_license_url)
+        url = self._resolve_license_url(title, "playready")
         if not url:
             raise RuntimeError("7plus did not provide a PlayReady licence URL")
         license_bytes = self._post_license(url, challenge, PLAYREADY_LICENSE_HEADERS)

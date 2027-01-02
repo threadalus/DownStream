@@ -207,7 +207,6 @@ def check(verbose: bool) -> None:
 
     all_required_installed = True
     total_installed = 0
-    total_required = 0
     missing_required = []
 
     table = listing_table("Environment Dependencies", expand=True, show_lines=True)
@@ -235,9 +234,6 @@ def check(verbose: bool) -> None:
             if dep["required"]:
                 all_required_installed = False
                 missing_required.append(dep["name"])
-
-        if dep["required"]:
-            total_required += 1
 
         req = "[red]Y[/red]" if dep["required"] else "[bright_black]-[/bright_black]"
 

@@ -617,18 +617,24 @@ def test_get_titles_cached_replaces_an_unreadable_nf_cache(
     assert service.title_cache.cacher.get(cache_key).data[0].name == "The Movie"
 
 
-def test_get_titles_cached_serializes_same_nf_cache_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_get_titles_cached_does_not_serialize_same_nf_cache_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     active = 0
     maximum_active = 0
     counter_lock = threading.Lock()
     start = threading.Barrier(3)
+    both_entered = threading.Barrier(2)
 
     def get_titles_cached(_service: Service, _title_id: str | None = None) -> Movies:
         nonlocal active, maximum_active
         with counter_lock:
             active += 1
             maximum_active = max(maximum_active, active)
-        time.sleep(0.05)
+        try:
+            both_entered.wait(timeout=0.5)
+        except threading.BrokenBarrierError:
+            pass
         with counter_lock:
             active -= 1
         return Movies([])
@@ -655,7 +661,7 @@ def test_get_titles_cached_serializes_same_nf_cache_file(monkeypatch: pytest.Mon
     for thread in threads:
         thread.join()
 
-    assert maximum_active == 1
+    assert maximum_active == 2
 
 
 def test_get_titles_cached_does_not_serialize_different_nf_cache_files(

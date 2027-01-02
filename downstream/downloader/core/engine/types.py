@@ -21,9 +21,6 @@ from downstream.downloader.core.authentication import (
 )
 from downstream.downloader.core.remote_protocol import APIErrorCode, AuthStatus
 
-CdmKind = Literal["widevine", "playready"]
-SortBy = Literal["created_time", "started_time", "completed_time", "progress", "status", "service"]
-SortOrder = Literal["asc", "desc"]
 CancelAction = Literal["cancelled", "removed"]
 
 CAPABILITY_TRACK_IDS = "track_ids"
@@ -710,7 +707,6 @@ __all__ = [
     "CancelAction",
     "CancelOutcome",
     "CatalogueOperations",
-    "CdmKind",
     "CdmOperations",
     "CdmReprovisionResult",
     "CdmTestResult",
@@ -733,8 +729,6 @@ __all__ = [
     "ReloadResult",
     "SearchResult",
     "ServiceCatalogue",
-    "SortBy",
-    "SortOrder",
     "SystemOperations",
     "TitlesResult",
     "TrackList",

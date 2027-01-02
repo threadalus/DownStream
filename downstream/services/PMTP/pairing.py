@@ -41,10 +41,6 @@ def is_paramount_domain(domain: str) -> bool:
     return normalized == "paramountplus.com" or normalized.endswith(".paramountplus.com")
 
 
-class TransientPairingError(ProviderUnavailableError):
-    pass
-
-
 @dataclass(frozen=True)
 class PairedSession:
     cookies: list[CookieState]
@@ -139,22 +135,21 @@ class DevicePairing:
         return PairedSession(cookies)
 
     def _get(self, path: str, params: dict[str, str], name: str) -> JsonObject:
-        try:
-            response = request(
-                self._session,
-                "GET",
-                urljoin(f"{self._base_url}/", path.lstrip("/")),
-                service="Paramount+",
-                operation=name,
-                raise_on_outage=True,
-                params=params,
-                headers={"Cache-Control": "max-age=0"},
-                timeout=10,
-            )
-        except ProviderUnavailableError as error:
-            raise TransientPairingError(str(error)) from None
+        response = request(
+            self._session,
+            "GET",
+            urljoin(f"{self._base_url}/", path.lstrip("/")),
+            service="Paramount+",
+            operation=name,
+            raise_on_outage=True,
+            params=params,
+            headers={"Cache-Control": "max-age=0"},
+            timeout=10,
+        )
         if response.status_code in {408, 425, 429}:
-            raise TransientPairingError(f"Paramount+ {name} is temporarily unavailable (HTTP {response.status_code})")
+            raise ProviderUnavailableError(
+                f"Paramount+ {name} is temporarily unavailable (HTTP {response.status_code})"
+            )
         return self._decode_response(response, name)
 
     @staticmethod

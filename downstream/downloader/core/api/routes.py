@@ -22,15 +22,11 @@ from downstream.downloader.core.api.http import (
     JOB_EVENTS_ROUTE,
     Handler,
     api_handler,
-    categorized,
     cors_middleware,
     generic_server_header,
-    heartbeat,
-    json_body,
     no_5xx_middleware,
-    request_engine,
 )
-from downstream.downloader.core.api.openapi import build_openapi_spec, swagger_docs
+from downstream.downloader.core.api.openapi import swagger_docs
 from downstream.downloader.core.api.relay_pool import RelayStop, close_remote_pool, end_remote_pool
 from downstream.downloader.core.api.session_channel import close_channels
 from downstream.downloader.core.remote_protocol import (
@@ -55,7 +51,6 @@ from downstream.downloader.core.tunnel import CHECK_ROUTE as TUNNEL_CHECK_ROUTE
 from downstream.downloader.core.tunnel import ROUTE as TUNNEL_ROUTE
 from downstream.downloader.core.tunnel import close_tunnels
 
-# Direct imports preserved for callers/tests referencing route handlers by module attribute.
 tunnel = session_handlers.tunnel
 tunnel_check = session_handlers.tunnel_check
 
@@ -168,19 +163,10 @@ def setup_routes(
 __all__ = (
     "DASHBOARD_ROUTES",
     "ROUTES",
-    "Handler",
     "api_handler",
-    "build_openapi_spec",
-    "categorized",
     "cors_middleware",
-    "generic_server_header",
-    "heartbeat",
-    "json_body",
     "no_5xx_middleware",
-    "request_engine",
     "setup_routes",
-    "swagger_docs",
     "tunnel",
     "tunnel_check",
-    "web",
 )

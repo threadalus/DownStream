@@ -544,8 +544,6 @@ knowing when working with subtitle tracks in code:
   `RuntimeError` if all attempts fail.
 - **`strip_hearing_impaired()`**: removes SDH cues using the engine selected by
   `config.subtitle["sdh_method"]`.
-- **`reverse_rtl()`**: fixes right-to-left sentence-ending positioning with SubtitleEdit
-  (requires the binary).
 - **`parse(data, codec)`**: the central parser, returning a `pycaption.CaptionSet`. It
   handles the boxed DASH formats, SAMI, and the WebVTT repair helpers.
 - **`extract_fonts(text)`**: returns the set of font names referenced by an ASS/SSA
