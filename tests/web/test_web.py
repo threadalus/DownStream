@@ -5644,6 +5644,40 @@ def test_a_session_cookie_that_cannot_be_read_counts_as_signed_out(tmp_path, mon
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("action", ["read", "clear"])
+def test_inbox_actions_say_what_to_do_when_the_inbox_cannot_be_read(tmp_path, monkeypatch, action):
+    import sqlite3
+    from contextlib import closing
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    web, valid = signed_in_web(tmp_path, monkeypatch)
+    web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+
+    async def go():
+        async with TestClient(
+            TestServer(web.build_app(register_loops=False)), cookies={"downloader_session": valid}
+        ) as client:
+
+            async def press():
+                answer = await client.post(f"/api/inbox/{action}", headers={"X-DownStream": "1"})
+                return answer.status, await answer.text()
+
+            with closing(sqlite3.connect(web.COORDINATOR.data_path("state.db"))) as db:
+                db.execute("ALTER TABLE inbox_items RENAME TO unreadable")
+                assert await press() == (503, "DownStream couldn’t read the inbox. Try again.")
+                db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
+            box = await (await client.get("/api/inbox")).json()
+            assert (box["unread"], len(box["items"])) == (1, 1)
+            status, text = await press()
+            assert status == 200
+            assert (json.loads(text)["unread"], len(json.loads(text)["items"])) == (
+                (0, 1) if action == "read" else (0, 0)
+            )
+
+    asyncio.run(go())
+
+
 def test_two_sessions_made_in_the_same_second_log_out_separately(tmp_path, monkeypatch):
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer

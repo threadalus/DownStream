@@ -168,6 +168,18 @@ export function NotificationBell() {
     },
   });
 
+  const { isError: actionFailed, reset: resetAction } = inboxActionMutation;
+  const loadedAtRef = useRef(inboxQuery.dataUpdatedAt);
+  useEffect(() => {
+    if (loadedAtRef.current === inboxQuery.dataUpdatedAt) {
+      return;
+    }
+    loadedAtRef.current = inboxQuery.dataUpdatedAt;
+    if (actionFailed) {
+      resetAction();
+    }
+  }, [inboxQuery.dataUpdatedAt, actionFailed, resetAction]);
+
   const box = useMemo(() => asTypedInbox(inboxQuery.data), [inboxQuery.data]);
   const receivedAt = inboxQuery.dataUpdatedAt || mountedAt;
   const loadError = inboxQuery.error ? inboxQuery.error.message : '';
@@ -425,7 +437,7 @@ export function NotificationBell() {
       ) : null}
 
       <div className="bell-body">
-        {actionError ? (
+        {actionError && actionError !== loadError ? (
           <p className="fnote bad bell-err" role="alert">
             <Icon name="alert" />
             {actionError}
