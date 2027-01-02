@@ -3,7 +3,7 @@ import { Icon } from '../../ui/index';
 import { CLEAR_META, eeLabel, type ExplicitEmptyEntry, type ExplicitEmptyMap, type ExplicitEmptyMode, type OptionSpec } from './explicitEmpty';
 
 export interface ExplicitEmptyControlsProps {
-  prefix: 'def' | 'svc' | 'ser';
+  prefix: 'def' | 'svc' | 'ser' | 'job';
   values: ExplicitEmptyMap;
   specs: readonly OptionSpec[];
   errors?: Readonly<Record<string, string | undefined>>;
