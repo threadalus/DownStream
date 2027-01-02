@@ -6,6 +6,18 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.20] - 2027-01-02
+
+### Changed
+
+- Sped up fragmented MP4 and HLS downloads by parsing `tenc`/PIFF KIDs in memory, buffering multi-part writes, streaming CBCS and HLS AES/SAMPLE-AES decryption in parallel, running rolling merges off the download loop, and parallelizing multi-span HLS remuxes. (#1159)
+- Reduced CPU and disk overhead during segment validation, gzip checks, non-resumable segment setup, and processing-slot locking. (#1159)
+
+### Fixed
+
+- Enabled mid-download segment hedging in fixed-worker mode so stalled segments are hedged and cancelled instead of waiting out the full read timeout. (#1159)
+- Added `-seekable 0` to `ffprobe` calls in video bitstream-filter detection and hybrid active-area detection so large fragmented MP4 files are not scanned end to end. (#1159)
+
 ## [2.6.19] - 2027-01-02
 
 ### Fixed

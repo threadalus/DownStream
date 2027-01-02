@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import shutil
+import threading
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
@@ -18,6 +19,7 @@ from typing import Any, BinaryIO
 from uuid import UUID
 
 from downstream.downloader.core.constants import DOWNLOAD_CANCELLED, AnyTrack
+from downstream.downloader.core.downloaders.requests import consume_non_gzip
 from downstream.downloader.core.drm import (
     DRM_T,
     ClearKeyCENC,
@@ -80,34 +82,95 @@ class RollingMerge:
         dst: BinaryIO,
         append: Callable[[BinaryIO, Path], None] | None = None,
         cursor: int = 0,
+        *,
+        threaded: bool = False,
     ) -> None:
         self.dst = dst
         self.append = append or (lambda dst, path: append_segment(dst, path, is_text_subtitle=False))
         self.cursor = cursor
         self.length = dst.tell()
         self.ready: dict[int, tuple[Path, Future | None]] = {}
+        self._threaded = threaded
+        self._cond = threading.Condition()
+        self._done = False
+        self._stop = False
+        self._error: BaseException | None = None
+        self._thread: threading.Thread | None = None
+        if threaded:
+            self._thread = threading.Thread(target=self._drain_loop, name="rolling-merge", daemon=True)
+            self._thread.start()
+
+    def _append_one(self, path: Path, pending: Future | None) -> None:
+        if pending is not None:
+            path = pending.result()
+        self.append(self.dst, path)
+        length = self.dst.tell()
+        with self._cond:
+            self.cursor += 1
+            self.length = length
+        # the bytes are already in the output; a handle another process still holds on
+        # the just-replaced file (Windows) must not fail the track, the segment dir sweep
+        # after the download removes any leftover
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+    def _drain_loop(self) -> None:
+        try:
+            while True:
+                with self._cond:
+                    while not self._stop and self.cursor not in self.ready and not self._done:
+                        self._cond.wait()
+                    if self._stop or self.cursor not in self.ready:
+                        return
+                    path, pending = self.ready.pop(self.cursor)
+                self._append_one(path, pending)
+        except BaseException as exc:
+            with self._cond:
+                self._error = exc
+                self._stop = True
 
     def add(self, index: int, segment_file: Path, future: Future | None = None) -> None:
-        # runs on the downloader's own loop, so a decrypt wait or a catch-up burst
-        # delays new submissions; move the drain to a writer thread if throughput measurably drops
-        self.ready[index] = (segment_file, future)
-        while self.cursor in self.ready:
-            path, pending = self.ready.pop(self.cursor)
-            if pending is not None:
-                path = pending.result()
-            self.append(self.dst, path)
-            self.cursor, self.length = self.cursor + 1, self.dst.tell()
-            # the bytes are already in the output; a handle another process still holds on
-            # the just-replaced file (Windows) must not fail the track, the segment dir sweep
-            # after the download removes any leftover
-            try:
-                path.unlink()
-            except OSError:
-                pass
+        if not self._threaded:
+            self.ready[index] = (segment_file, future)
+            while self.cursor in self.ready:
+                path, pending = self.ready.pop(self.cursor)
+                self._append_one(path, pending)
+            return
+        with self._cond:
+            if self._error is not None:
+                raise self._error
+            self.ready[index] = (segment_file, future)
+            if index == self.cursor:
+                self._cond.notify()
+
+    def finish(self) -> None:
+        """Drain every remaining contiguous ready segment, join the writer thread, and surface any error."""
+        if self._thread is not None:
+            with self._cond:
+                self._done = True
+                self._cond.notify_all()
+            self._thread.join()
+            self._thread = None
+        if self._error is not None:
+            raise self._error
+
+    def close(self) -> None:
+        """Stop the writer thread after any in-progress append and join it. Safe to call twice."""
+        if self._thread is not None:
+            with self._cond:
+                self._stop = True
+                self._cond.notify_all()
+            self._thread.join()
+            self._thread = None
 
     @property
     def merged(self) -> int:
-        return self.cursor
+        if not self._threaded:
+            return self.cursor
+        with self._cond:
+            return self.cursor
 
 
 @contextmanager
@@ -220,15 +283,16 @@ def fetch_segments(
         with ExitStack() as stack:
             if rolling:
                 if store.cursor:
-                    output = stack.enter_context(open(ctx.save_path, "r+b"))
+                    output = stack.enter_context(open(ctx.save_path, "r+b", buffering=1_048_576))
                     output.truncate(store.length)
                     output.seek(store.length)
                 else:
-                    output = stack.enter_context(open(ctx.save_path, "wb"))
+                    output = stack.enter_context(open(ctx.save_path, "wb", buffering=1_048_576))
                     head = decrypter.init_bytes() if decrypter else init
                     if head:
                         output.write(head)
-                merger = RollingMerge(output, append, store.cursor)
+                merger = RollingMerge(output, append, store.cursor, threaded=True)
+                stack.callback(merger.close)
                 for index, path in sorted(store.clear.items()):
                     merger.add(index, path)
 
@@ -258,7 +322,8 @@ def fetch_segments(
                         # a service downloader that ignores skip fetched a segment the store holds
                         file_downloaded.unlink(missing_ok=True)
                         continue
-                    inflate_gzip(file_downloaded)
+                    if not consume_non_gzip(file_downloaded):
+                        inflate_gzip(file_downloaded)
                     events.emit(events.Types.SEGMENT_DOWNLOADED, track=track, segment=file_downloaded)
                     future = decrypter.submit(file_downloaded, decrypted(file_downloaded)) if decrypter else None
                     if merger:
@@ -268,6 +333,9 @@ def fetch_segments(
                     if downloaded and downloaded.endswith("/s"):
                         status_update["downloaded"] = f"{label} {downloaded}"
                     ctx.progress(**status_update)
+
+            if merger:
+                merger.finish()
 
         head_init = decrypter.finish() if decrypter else init
     except BaseException as e:

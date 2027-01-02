@@ -440,3 +440,47 @@ def test_parallel_mp_batches_and_parent_transfer_respect_combined_live_cap(serve
     assert capped_count <= 10, (
         f"{capped_count} segments of {seg_size} bytes finished across 2 MP batches + parent in 1.5s under {cap} B/s"
     )
+
+
+def test_multiprocess_non_gzip_marker_skips_inflate_gzip_in_parent(
+    server, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spawned MP workers relay __mp_non_gzip__ to the parent so fetch_segments skips inflate_gzip."""
+    from types import SimpleNamespace
+
+    from downstream.downloader.core.manifests import segment_pipeline
+    from downstream.downloader.core.tracks import Video
+    from downstream.downloader.core.tracks.segment_store import SegmentStore
+
+    n = dl.MP_MIN_SEGMENTS
+    urls = [{"url": url(server, f"/seg/{i}.bin")} for i in range(n)]
+    inflated: list[object] = []
+    monkeypatch.setattr(segment_pipeline, "inflate_gzip", lambda p: inflated.append(p))
+
+    track = Video(url=url(server, "/m.mpd"), language="en", descriptor=Video.Descriptor.DASH)
+    save_dir = tmp_path / "Video.mp4_segments"
+    save_dir.mkdir()
+    ctx = SimpleNamespace(
+        save_path=tmp_path / "Video.mp4",
+        save_dir=save_dir,
+        progress=lambda **_: None,
+        proxy=None,
+        max_workers=4,
+        adaptive_workers=False,
+        download_processes=2,
+    )
+    store = SegmentStore(track, save_dir)
+    segment_pipeline.fetch_segments(
+        track,
+        ctx,  # type: ignore[arg-type]
+        Session(),
+        "DASH",
+        urls,
+        save_dir,
+        "{i:04}.bin",
+        store,
+    )
+
+    assert inflated == [], f"parent called inflate_gzip on MP non-gzip segments: {inflated}"
+    for i in range(n):
+        assert (save_dir / f"{i:04d}.bin").read_bytes() == seg_body(i)
