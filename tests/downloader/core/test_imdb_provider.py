@@ -47,7 +47,7 @@ class _FakeSession:
         self.gets.append(params)
         return _Response(self._responses.pop(0))
 
-    def post(self, url: str, json: dict, headers: dict, timeout: int) -> _Response:  # noqa: A002
+    def post(self, url: str, json: dict, headers: dict, timeout: int) -> _Response:
         self.posts.append(json)
         return _Response(self._responses.pop(0))
 

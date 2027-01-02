@@ -126,7 +126,7 @@ def test_cancelled_batch_raises_instead_of_finishing_or_hanging(server, tmp_path
             for _ in dl.requests(urls, tmp_path, "{i}.mp4", max_workers=16, adaptive=adaptive):
                 pass
             result.append(None)
-        except BaseException as exc:  # noqa: BLE001 (the type is the assertion)
+        except BaseException as exc:
             result.append(exc)
 
     worker = threading.Thread(target=run, daemon=True)

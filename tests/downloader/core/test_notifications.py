@@ -35,7 +35,7 @@ class Receiver:
         receiver = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802 - http.server naming
+            def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 receiver.requests.append(
                     {"path": self.path, "headers": dict(self.headers), "json": json.loads(body or b"null")}
@@ -53,7 +53,7 @@ class Receiver:
                 except OSError:
                     pass  # the client timed out and left
 
-            do_GET = do_POST  # noqa: N815 - a followed 302 arrives as a GET
+            do_GET = do_POST  # a followed 302 arrives as a GET
 
             def log_message(self, *args: Any) -> None:
                 pass

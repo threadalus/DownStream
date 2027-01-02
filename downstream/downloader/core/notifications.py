@@ -171,7 +171,7 @@ def deliver(channel: str, settings: Mapping[str, Any], event: str, text: str) ->
             log.warning("Notification to %s failed: HTTP %s", channel, response.status_code)
     except ValueError as e:
         warn_once(f"Skipping notification channel {channel}: {scrub(e, secrets)}")
-    except Exception as e:  # noqa: BLE001 - an alert must never fail the download
+    except Exception as e:  # an alert must never fail the download
         log.warning("Notification to %s failed: %s: %s", channel, type(e).__name__, scrub(e, secrets))
     return False
 
@@ -231,7 +231,7 @@ def notify(event: str, text: str, settings: Any = None) -> list[threading.Thread
             thread.start()
             threads.append(thread)
         return threads
-    except Exception as e:  # noqa: BLE001 - an alert must never fail the download
+    except Exception as e:  # an alert must never fail the download
         log.warning("Could not send %s notifications: %s", event, scrub(e))
         return []
 

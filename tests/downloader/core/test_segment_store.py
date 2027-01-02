@@ -15,10 +15,10 @@ import requests
 
 from tests.downloader.core.test_hls_kid_from_init import KEY_LINE, no_kid_pssh
 from tests.downloader.core.test_rolling_merge_hls_ism import INIT, PARTS, hls_track, ism_track, make_ctx
-from tests.downloader.core.test_rolling_merge_hls_ism import no_cancel as no_cancel  # noqa: F401
+from tests.downloader.core.test_rolling_merge_hls_ism import no_cancel as no_cancel
 from tests.downloader.core.test_rolling_merge_hls_ism import no_decrypt
-from tests.downloader.core.test_rolling_merge_hls_ism import no_ffprobe as no_ffprobe  # noqa: F401
-from tests.downloader.core.test_rolling_merge_hls_ism import server as server  # noqa: F401
+from tests.downloader.core.test_rolling_merge_hls_ism import no_ffprobe as no_ffprobe
+from tests.downloader.core.test_rolling_merge_hls_ism import server as server
 from tests.downloader.core.test_rolling_merge_hls_ism import widevine
 from downstream.downloader.core.config import config
 from downstream.downloader.core.constants import DOWNLOAD_CANCELLED

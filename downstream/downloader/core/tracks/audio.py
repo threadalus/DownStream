@@ -378,7 +378,7 @@ class Audio(Track):
                     text = window.dumps() if mp4box else window.ffmetadata(length)
                     path.write_text(text, encoding="utf-8", newline="\n")
                     chapter_file = path
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 path.unlink(missing_ok=True)
                 log.warning(f"Chapters skipped for audio track {self.id}: {e}")
         try:

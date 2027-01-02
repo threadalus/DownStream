@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from tests.downloader.core.test_rolling_merge_hls_ism import base, make_ctx
-from tests.downloader.core.test_rolling_merge_hls_ism import no_cancel as no_cancel  # noqa: F401
-from tests.downloader.core.test_rolling_merge_hls_ism import server as server  # noqa: F401
+from tests.downloader.core.test_rolling_merge_hls_ism import no_cancel as no_cancel
+from tests.downloader.core.test_rolling_merge_hls_ism import server as server
 from downstream.downloader.core.config import config
 from downstream.downloader.core.manifests import ISM
 

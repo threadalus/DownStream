@@ -121,8 +121,8 @@ jobs:
       - parallel:
           - name: Ruff, retired names and mypy
             run: |
-              uv run ruff check conftest.py hatch_build.py downstream tests tools
-              uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream tests tools
+              uv run ruff check conftest.py hatch_build.py downstream scripts tests tools
+              uv run ruff format --check --exclude "*.md" conftest.py hatch_build.py downstream scripts tests tools
               uv run python tools/ci/check_zero_residue.py
               uv run mypy downstream/downloader downstream/web downstream/services
           - name: Bandit

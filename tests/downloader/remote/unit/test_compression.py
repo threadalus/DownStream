@@ -22,7 +22,7 @@ class _FakeReq:
 def test_skips_when_client_does_not_accept_gzip() -> None:
     body_json = json.dumps({"data": "x" * 4096}).encode()
 
-    async def handler(req):  # noqa: ARG001
+    async def handler(req):
         return web.json_response({"data": "x" * 4096})
 
     req = _FakeReq(accept_encoding="identity")
@@ -34,7 +34,7 @@ def test_skips_when_client_does_not_accept_gzip() -> None:
 def test_compresses_large_json_when_accepted() -> None:
     big = {"data": "x" * 4096}
 
-    async def handler(req):  # noqa: ARG001
+    async def handler(req):
         return web.json_response(big)
 
     resp = asyncio.run(compression_middleware(_FakeReq(), handler))

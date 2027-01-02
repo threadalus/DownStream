@@ -140,7 +140,7 @@ class _Server:
             def log_message(self, *_a: object) -> None:
                 pass
 
-            def do_GET(self) -> None:  # noqa: N802 (stdlib name)
+            def do_GET(self) -> None:
                 rng, if_match = self.headers.get("Range"), self.headers.get("If-Match")
                 with server.lock:
                     n = len(server.requests)
