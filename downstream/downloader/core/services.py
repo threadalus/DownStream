@@ -12,8 +12,8 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import suppress
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path, PureWindowsPath
@@ -164,6 +164,20 @@ def resolve_staged_service_entries(staged_repos: Iterable[StagedServiceRepo]) ->
         dirty=frozenset(dirty),
         errors=errors,
     )
+
+
+_ACTIVE_RESOLVED_ENTRIES = threading.local()
+
+
+@contextmanager
+def use_resolved_service_entries(prepared: ResolvedServiceEntries) -> Iterator[None]:
+    """Bind a pre-resolved service-entry snapshot for the current thread's discovery and reload."""
+    previous = getattr(_ACTIVE_RESOLVED_ENTRIES, "current", None)
+    _ACTIVE_RESOLVED_ENTRIES.current = prepared
+    try:
+        yield
+    finally:
+        _ACTIVE_RESOLVED_ENTRIES.current = previous
 
 
 def matches_resolved_entries(prepared: ResolvedServiceEntries) -> bool:
@@ -871,14 +885,18 @@ def discover_services(
     operation: ServiceRefreshState | None = None,
     skipped_folders: set[Path | str] | None = None,
     local_only: bool = False,
-    _resolved: ResolvedServiceEntries | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Resolve folders in priority order. On reload, keep the previous paths of unreadable folders in that order."""
 
+    resolved_snapshot: ResolvedServiceEntries | None = (
+        None if local_only else getattr(_ACTIVE_RESOLVED_ENTRIES, "current", None)
+    )
     failed_folders: dict[Path, str] = {}
     preserved: dict[Path, list[Path]] = {}
-    entries = list(_resolved.raw_entries) if _resolved is not None else list(_configured_service_entries())
-    repos_root = _resolved.repos_root if _resolved is not None else None
+    entries = (
+        list(resolved_snapshot.raw_entries) if resolved_snapshot is not None else list(_configured_service_entries())
+    )
+    repos_root = resolved_snapshot.repos_root if resolved_snapshot is not None else None
     protected_entries = operation.folder_errors if operation is not None else {}
     for entry in entries:
         if entry in protected_entries:
@@ -909,7 +927,9 @@ def discover_services(
 
     skipped = skipped_folders if skipped_folders is not None else set()
     scan_dirs: Iterable[Path | str] = (
-        _resolved.normalized if _resolved is not None else (e if is_repo_spec(e) else Path(e) for e in entries)
+        resolved_snapshot.normalized
+        if resolved_snapshot is not None
+        else (e if is_repo_spec(e) else Path(e) for e in entries)
     )
     paths, shadowed = _scan_service_dirs(
         scan_dirs,
@@ -917,7 +937,7 @@ def discover_services(
         preserved=preserved,
         skipped=skipped,
         local_only=local_only,
-        resolved_repos=_resolved,
+        resolved_repos=resolved_snapshot,
     )
     skipped.update(failed_folders)
     for entry in entries:
@@ -1159,7 +1179,6 @@ def reload_services(
     tags: Iterable[str],
     *,
     operation: ServiceRefreshState | None = None,
-    _resolved: ResolvedServiceEntries | None = None,
 ) -> list[str]:
     """Re-import the given service tags after a repo refresh; returns load errors.
 
@@ -1170,24 +1189,25 @@ def reload_services(
     wanted = {tag for tag in tags if tag and not tag.startswith("_")}
     if not wanted:
         return []
-    prepared = _resolved
+    active_resolved: ResolvedServiceEntries | None = getattr(_ACTIVE_RESOLVED_ENTRIES, "current", None)
+    prepared = active_resolved
     while True:
         if prepared is None:
             prepared = resolve_service_entries(operation=operation)
         with RELOAD_LOCK:
-            if _resolved is None and not matches_resolved_entries(prepared):
+            if active_resolved is None and not matches_resolved_entries(prepared):
                 prepared = None
                 continue
             import downstream.services as services_pkg
 
             unavailable: dict[str, str] = {}
             skipped_folders: set[Path | str] = set()
-            paths, shadowed = discover_services(
-                unavailable=unavailable,
-                operation=operation,
-                skipped_folders=skipped_folders,
-                _resolved=prepared,
-            )
+            with use_resolved_service_entries(prepared):
+                paths, shadowed = discover_services(
+                    unavailable=unavailable,
+                    operation=operation,
+                    skipped_folders=skipped_folders,
+                )
             skipped = wanted & unavailable.keys()
             if operation is not None:
                 operation.skipped_tags.update(skipped)
