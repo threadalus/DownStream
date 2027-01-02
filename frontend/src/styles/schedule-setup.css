@@ -128,7 +128,7 @@
     background-repeat: no-repeat;
   }
 
-  /* Expandable issue summary (Round 28 B) */
+  /* Expandable issue summary */
   .sched-status-wrap {
     margin-bottom: 16px;
   }
@@ -228,7 +228,7 @@
     flex-wrap: wrap;
   }
 
-  /* 7-column horizontal date strip (Round 27 A) */
+  /* 7-column horizontal date strip */
   .sched-strip {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -510,7 +510,7 @@
   }
 }
 
-/* ---------- Guided Setup, Expired Sign-in & Unreachable Recovery (Round 26 A) ---------- */
+/* ---------- Guided Setup, Expired Sign-in & Unreachable Recovery ---------- */
 
 .setup-shell {
   min-height: 100%;

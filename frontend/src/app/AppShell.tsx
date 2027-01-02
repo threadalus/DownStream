@@ -274,7 +274,7 @@ function AppShellInner({ scrollRef }: AppShellInnerProps) {
   }, [router]);
 
   // Reset scroll position ONLY when no pending Back return anchor exists for this route.
-  // Also run motion17 B opacity-only fade (125ms, 0.45 -> 1) and cancel overlapping animations on rapid nav.
+  // Also run opacity-only fade (125ms, 0.45 -> 1) and cancel overlapping animations on rapid nav.
   useLayoutEffect(() => {
     if (inSettings) return;
     const hasAnchor = Boolean(peekReturnAnchor(screenPath));

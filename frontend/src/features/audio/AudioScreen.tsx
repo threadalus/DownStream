@@ -109,8 +109,6 @@ function audioFormFromPayload(payload: UiConfigPayload): AudioFormValues {
   return formFromSettings(payload.config.settings ?? {});
 }
 
-/* ---------- Folder Browser Sheet ---------- */
-
 interface BrowseSheetProps {
   side: RootSide | null;
   initialPath: string;
@@ -299,8 +297,6 @@ function BrowseSheet({ side, ...rest }: BrowseSheetProps) {
   }
   return <BrowseSheetContent side={side} {...rest} />;
 }
-
-/* ---------- Audio Screen ---------- */
 
 export function AudioScreen() {
   const runtime = useAppRuntime();
