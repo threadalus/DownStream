@@ -13250,7 +13250,10 @@ async def inbox_action(request):
             ]
 
     with sonarr_sync.on_coordinator(coord):
-        await asyncio.to_thread(sonarr_sync.change_inbox, change)
+        try:
+            await asyncio.to_thread(sonarr_sync.change_inbox, change)
+        except OSError:
+            raise web.HTTPServiceUnavailable(text=INBOX_READ_ERROR) from None
     return await inbox(request)
 
 

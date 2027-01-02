@@ -113,6 +113,30 @@ def test_a_failed_first_read_shows_on_updates_but_not_activity(downstream, tmp_p
     expect(bell.get_by_role("alert")).to_have_count(0)
 
 
+@pytest.mark.parametrize("action", ["Mark all read", "Clear completed"])
+def test_a_failed_bell_action_clears_after_the_next_good_read(downstream, tmp_path, page, action):
+    server = downstream(configured(tmp_path))
+    server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
+    server.log_in(page)
+    page.goto(server.url)
+    bell_button(page).click()
+    bell = page.get_by_role("dialog", name="Notifications")
+    expect(bell.get_by_role("listitem")).to_have_count(1)
+    with closing(sqlite3.connect(server.data / "state.db")) as db:
+        db.execute("ALTER TABLE inbox_items RENAME TO unreadable")
+        bell.get_by_role("button", name=action).click()
+        expect(bell.get_by_role("alert")).to_have_text("DownStream couldn’t read the inbox. Try again.")
+        page.keyboard.press("Escape")
+        with page.expect_response("**/api/inbox"):
+            bell_button(page).click()
+        expect(bell.get_by_role("button", name="Retry")).to_be_visible()
+        expect(bell.get_by_role("alert")).to_have_text("DownStream couldn’t read the inbox. Try again.")
+        db.execute("ALTER TABLE unreadable RENAME TO inbox_items")
+    bell.get_by_role("button", name="Retry").click()
+    expect(bell.get_by_role("alert")).to_have_count(0)
+    expect(bell.get_by_role("listitem")).to_have_count(1)
+
+
 def test_bell_announcements_continue_after_closing(downstream, tmp_path, page):
     server = downstream(configured(tmp_path))
     server.web.sonarr_sync.inbox_add("success", "Harbor Lights", "Downloaded")
