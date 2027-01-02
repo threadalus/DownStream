@@ -51,7 +51,6 @@ LOCAL_CATALOGUE_READ_ROUTES: dict[str, str] = {
     "/api/series/{tvdb:\\d+}/release": "/api/series/900001/release",
     "/api/series/{tvdb:\\d+}/availability": "/api/series/900001/availability",
     "/api/leftovers": "/api/leftovers",
-    "/api/notifications/sent": "/api/notifications/sent",
     "/api/availability/rechecks": "/api/availability/rechecks",
     "/api/inbox": "/api/inbox",
 }
@@ -80,7 +79,6 @@ NON_CATALOGUE_GET_ROUTES: dict[str, str] = {
     "/api/downloader/log": "Live downloader log stream",
     "/api/status": "Live downloader engine status",
     "/api/service-checks": "Explicit service health check results",
-    "/api/networks": "TMDB broadcaster metadata cache (not Sonarr/Radarr)",
     "/api/series/{series_id:\\d+}": "Explicit single-series live refresh (series_fresh)",
     "/api/library/browse": "Explicit Settings › Audio Sonarr/local folder browser",
     "/api/library/check": "Explicit Settings › Audio Sonarr/local path check",

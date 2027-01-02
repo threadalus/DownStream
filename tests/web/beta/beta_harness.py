@@ -1166,7 +1166,6 @@ def rich(data: Path) -> dict:
             "audio_accept": "en, fr",
             "download_from": "01:00",
             "download_to": "07:00",
-            "spoiler_free": True,
             "downloader_temp_dir": "/tmp/downloader",
         }
     )
@@ -1183,7 +1182,6 @@ def rich(data: Path) -> dict:
                 "--quality": "2160",
                 "--proxy": "http://user:secret@proxy.example.com:8080",
             },
-            "spoiler_free": False,
             "fallback": {
                 "service": "DSNP",
                 "title": "https://disneyplus.com/series/harbor-lights",

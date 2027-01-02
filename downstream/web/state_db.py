@@ -47,7 +47,6 @@ WAL_AUTOCHECKPOINT_PAGES = 1000
 AVAILABILITY_STORE = "availability_cache"
 RUNS_STORE = "runs"
 SERVICE_LISTS_STORE = "service_lists"
-TMDB_NETWORKS_STORE = "tmdb_networks"
 MOVIES_STORE = "movies"
 INBOX_STORE = "inbox"
 JOBS_STORE = "jobs"

@@ -360,13 +360,6 @@ def _seed_library(web, data: Path, now: datetime) -> None:
         db.set_cache_entry("catalogue.v1", name, {"source": source, "data": snapshot})
         for key, url in snapshot["art"].items():
             (data / "artwork" / key).write_bytes(_image(key, url.endswith("-poster.png")))
-    db.set_cache_entries(
-        web.TMDB_NETWORKS_STORE,
-        {
-            str(s["tmdbId"]): {"name": s["network"], "network_country": "AU", "checked": now.isoformat()}
-            for s in tv["series"]
-        },
-    )
     rows, index = {}, {}
     for sid, revision in tv["versions"].items():
         key = web.episode_cache.Episodes.key(target, sid)
@@ -405,7 +398,6 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
         from downstream.web import episode_cache
 
         shelves = entries("catalogue.v1")
-        networks = entries("tmdb_networks")
         episodes = entries(episode_cache.ROWS)
         versions = entries(episode_cache.INDEX)
         runs = {key: json.loads(payload) for key, payload in db.execute("SELECT id, payload_json FROM runs")}
@@ -521,11 +513,8 @@ def _snapshot(data: Path, failed_run: str, scale: int, get=None) -> dict:
         for row in rows:
             row["airDate"] = (date.fromisoformat(row["airDate"]) - airings[row["id"]]).days
             row["airDateUtc"] = age(row["airDateUtc"])
-    for network in networks.values():
-        network["checked"] = age(network["checked"])
     content = [
         shelves,
-        networks,
         episodes,
         versions,
         sorted(runs.values(), key=lambda r: r["id"]),

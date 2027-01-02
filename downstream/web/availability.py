@@ -843,13 +843,6 @@ def _group_episodes_by_season(listed: Sequence[Mapping[str, Any]] | None) -> dic
     return episodes_by_season
 
 
-def probe_service_availability(
-    service_info: Mapping[str, Any], serie: Mapping[str, Any], **kwargs: Any
-) -> dict[str, Any]:
-    """Single-row interface for callers that only need the first match."""
-    return probe_service_availability_rows(service_info, serie, **kwargs)[0]
-
-
 def _apple_locator(value: str) -> str:
     # Storefront, language, and slug may differ between a saved Apple URL and today's search result.
     suffix = value.partition("?")[0].partition("#")[0].rstrip("/").rsplit("/", 1)[-1]
@@ -1479,31 +1472,6 @@ def _season_ladder(
     if ladder and "profile" in ladder and "_rules" not in ladder:
         return profiles.resolve(dict(ladder), config or {})
     return ladder
-
-
-def compute_season_winners(
-    service_results: Sequence[Mapping[str, Any]],
-    *,
-    ladder: Mapping[str, Any] | None,
-    show: Mapping[str, Any] | None,
-    config: Mapping[str, Any] | None,
-    generate_dv_fn: Callable[[str], bool] | None = None,
-    only_services: Iterable[str] | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Compute the winning service per season using quality-first, then priority ranking."""
-    allowed = (
-        {str(tag).strip() for tag in only_services if isinstance(tag, str) and tag.strip()}
-        if only_services is not None
-        else None
-    )
-    rows = [
-        row
-        for row in service_results
-        if isinstance(row, Mapping)
-        and row.get("status") == "found"
-        and (allowed is None or str(row.get("service") or "") in allowed)
-    ]
-    return _evaluate_rows(rows, ladder, show, config, generate_dv_fn, None)[1]
 
 
 def _winner(ranked: list[dict[str, Any]], priorities: dict[str, int]) -> dict[str, Any]:

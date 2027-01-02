@@ -184,7 +184,9 @@ def test_season_estimate_uses_same_policy_and_rescores_cached_evidence():
     ]
 
     def winner():
-        return availability.compute_season_winners(rows, ladder=sync.ladder_of({}, cfg), show={}, config=cfg)["1"]
+        return availability.recompute_availability_view(rows, ladder=sync.ladder_of({}, cfg), show={}, config=cfg)[
+            "winners"
+        ]["1"]
 
     assert winner()["service"] == "AMZN"
     assert winner()["estimate"]["score"] == 1225
@@ -450,7 +452,7 @@ def test_per_service_estimates_use_each_sources_own_profile():
         {"service": tag, "status": "found", "seasons": {"1": {"quality": {"sample_parts": sample}}}}
         for tag, sample in [("NF", listing()), ("AMZN", listing(7000, "HDR10P"))]
     ]
-    winner = availability.compute_season_winners(rows, ladder=None, show=show, config=cfg)["1"]
+    winner = availability.recompute_availability_view(rows, ladder=None, show=show, config=cfg)["winners"]["1"]
     assert winner["service"] == "AMZN" and winner["estimate"]["score"] == 1225
 
 

@@ -71,20 +71,12 @@ def _frontend_sources() -> dict[str, str]:
 
 DROPPED_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/language"): "i18n",
-    ("GET", "/api/notifications/sent"): "notifications_push_inbox",
-    # TasteLab schedule27 shows configured service logos instead of TMDB network badges.
-    ("GET", "/api/networks"): "tastelab_redesign",
-    # TV show eye button toggles DownStream auto-downloads (managed) instead of Sonarr series monitoring.
-    ("PUT", r"/api/series/{tvdb:\d+}/monitored"): "tastelab_redesign",
 }
 
 DROPPED_SETTINGS: dict[str, str] = {
     "settings.language": "i18n",
-    "settings.spoiler_free": "spoiler_blur",
     "settings.downloader_temp_dir": "server_dropped",
-    "series.spoiler_free": "spoiler_blur",
     "series.notify": "notifications_push_inbox",
-    "tmdb_countries": "server_dropped",
 }
 
 
@@ -194,7 +186,7 @@ def test_all_public_config_and_series_settings_wired_or_dropped():
         if f"settings.{k}" not in DROPPED_SETTINGS and not _setting_wired_in_js(k, js_files)
     ]
     # Check top-level config units
-    for top in ("defaults", "service_defaults", "quality_ladders", "tmdb_countries", "hidden_series", "series"):
+    for top in ("defaults", "service_defaults", "quality_ladders", "hidden_series", "series"):
         if top not in DROPPED_SETTINGS and not _setting_wired_in_js(top, js_files):
             missing_settings.append(top)
     # Check every per-series setting
@@ -1091,7 +1083,6 @@ def test_127_in_process_downloader_config_reloads_immediately_without_restart(tm
                 "service_defaults": {},
                 "series": {},
                 "notifications": {},
-                "tmdb_countries": ["AU"],
                 "hidden_series": [],
                 "quality_ladders": [],
             }

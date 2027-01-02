@@ -3773,24 +3773,6 @@ def test_tens_season_and_episode_ahead_of_each_title_is_dropped():
     assert usable_title("Sea Change") == "sea change" and usable_title("S Club 7") == "s club 7"
 
 
-@responses.activate
-def test_series_network_fetches_only_broadcaster_metadata(tmp_path, monkeypatch):
-    web = reloaded_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "test-key")
-    url = "https://api.themoviedb.org/3/tv/1"
-    responses.get(url, json={"networks": [{"name": "M6", "logo_path": "/m6.png", "origin_country": "FR"}]})
-
-    reply = asyncio.run(web.networks(SimpleNamespace(query={"tmdb": "1"})))
-
-    assert [call.request.url for call in responses.calls] == [f"{url}?api_key=test-key"]
-    assert json.loads(reply.text)["1"] == {
-        "name": "M6",
-        "logo": "https://image.tmdb.org/t/p/w92/m6.png",
-        "network_country": "FR",
-        "country": web.sonarr_sync.current_coordinator().settings()["country"],
-    }
-
-
 def test_the_api_key_opens_api_v1_only_and_its_answers_keep_their_shape(tmp_path, monkeypatch):
     import asyncio
     from aiohttp.test_utils import TestClient, TestServer
@@ -5007,7 +4989,6 @@ def test_saving_the_config_as_the_page_got_it_changes_nothing_and_leaks_no_secre
             "quiet": {},
             "events": {},
         },
-        "tmdb_countries": ["US"],
         "hidden_series": [],
     }
     web.write_config(config)
@@ -7794,14 +7775,6 @@ def test_the_release_notes_come_from_the_changelog(tmp_path, monkeypatch):
     ]
 
 
-def test_no_spoilers_is_kept_only_when_asked():
-    from downstream.web import web
-
-    saved = {**web.sonarr_sync.SETTINGS_DEFAULTS}
-    assert web.check_settings({"spoiler_free": True}, saved)["spoiler_free"] is True
-    assert web.check_settings({"spoiler_free": "yes"}, saved)["spoiler_free"] is False  # only a real true turns it on
-
-
 def test_an_encrypted_backup_is_restored_with_its_passphrase():
     import pytest
     from downstream.web import offsite, web
@@ -10561,8 +10534,7 @@ async def test_episode_page_rejects_an_unverified_release_hint(tmp_path, monkeyp
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("episode_only", [True, False])
-async def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch, episode_only):
+async def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(tmp_path, monkeypatch):
     from tests.web.fake_sonarr import FakeSonarr
 
     web = reloaded_web(tmp_path, monkeypatch)
@@ -10606,7 +10578,7 @@ async def test_unmonitoring_timed_episode_immediately_removes_it_from_catch_up(t
 
     assert await listed() == [42]
     request = SimpleNamespace(
-        match_info={"tvdb": "2", "episode_id": "42"} if episode_only else {"tvdb": "2"},
+        match_info={"tvdb": "2", "episode_id": "42"},
         json=AsyncMock(return_value={"id": 3, "expected": True, "monitored": False}),
         app={web.catalogue.SHELVES: {"tv": shelf}, web.episode_cache.CACHE: cache},
     )
@@ -23194,17 +23166,15 @@ def test_cache_read_errors_preserve_strict_and_quiet_modes(tmp_path, capsys):
 
     coord = web.JobCoordinator(data_dir=tmp_path)
     try:
-        for filename in ("availability_cache.json", "service_lists.json", "tmdb_networks.json"):
+        for filename in ("availability_cache.json", "service_lists.json"):
             (tmp_path / filename).write_text("{broken")
         assert web._read_availability_entries(coord) == {}
         with pytest.raises(OSError):
             web._read_availability_entries(coord, strict=True)
         assert capsys.readouterr().out == ""
         assert web._read_service_lists(coord) == {}
-        assert web._read_tmdb_networks(target=coord) == {}
         output = capsys.readouterr().out
         assert "Could not read service_lists" in output
-        assert "Could not read tmdb_networks" in output
     finally:
         coord.state_db().close()
 
@@ -23449,159 +23419,6 @@ def test_service_lists_sqlite_migration_lock_order_isolation_and_route_validatio
     assert st_ok == 200 and body_ok["available"] == {"101": {"service": "S01E01"}}
     assert (st_zero, st_big, st_bool, st_fzero, st_bad, st_pbig) == (400, 400, 400, 400, 400, 400)
     assert st_pad == 200 and " 042 " not in web._read_service_lists()
-
-
-def test_tmdb_network_cache_migration_coordinator_isolation_batch_reads_and_validation(tmp_path, monkeypatch):
-    from contextlib import asynccontextmanager
-    from types import SimpleNamespace
-
-    from aiohttp.test_utils import TestClient, TestServer
-
-    web = reloaded_web(tmp_path, monkeypatch)
-    sync = web.sonarr_sync
-    now_iso = web.datetime.now(web.timezone.utc).isoformat()
-    web.write_config(
-        {
-            **web.read_config(),
-            "auth": {"password": web.hash_password("pw"), "secret": "s1"},
-            "settings": {**web.read_config()["settings"], "country": "AU"},
-        }
-    )
-
-    # 1. Migrate the legacy network cache once.
-    web.COORDINATOR.data_path("tmdb_networks.json").write_text(
-        json.dumps(
-            {
-                "101": {"name": "HBO", "network_country": "US", "providers": {"AU": []}, "checked": now_iso},
-                "202": {"name": "BBC", "network_country": "GB", "checked": now_iso},
-            }
-        ),
-        encoding="utf-8",
-    )
-    sync.current_coordinator().state_db().migrate_all()
-    assert not web.COORDINATOR.data_path("tmdb_networks.json").exists()
-    assert (tmp_path / "tmdb_networks.json.migrated").is_file()
-    assert web._read_tmdb_networks(["101"])["101"]["name"] == "HBO"
-
-    # 2. GET /api/networks?tmdb=101 uses WHERE key IN (...) batch read (not full-store scan).
-    db = sync.current_coordinator().state_db()
-    orig_get_entries = db.get_cache_entries
-    seen_keys: list[object] = []
-
-    def spy_get_entries(store, keys=None):
-        if store == web.TMDB_NETWORKS_STORE:
-            seen_keys.append(list(keys) if keys is not None else None)
-        return orig_get_entries(store, keys)
-
-    orig_tmdb_key = web.tmdb_key
-    monkeypatch.setattr(db, "get_cache_entries", spy_get_entries)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "")
-    resp = asyncio.run(web.networks(SimpleNamespace(query={"tmdb": "101"})))
-    assert resp.status == 200 and json.loads(resp.text) == {
-        "101": {"name": "HBO", "logo": None, "country": "AU", "network_country": "US"}
-    }
-    assert seen_keys == [["101"]]
-    monkeypatch.setattr(db, "get_cache_entries", orig_get_entries)
-    monkeypatch.setattr(web, "tmdb_key", orig_tmdb_key)
-
-    # 3. Nested _network_lookups isolates two JobCoordinators sharing one event loop,
-    #    flush_networks_on_cleanup flushes ONLY its own coordinator, dropped coordinators GC cleanly,
-    #    and networks() uses the isolated coordinator's own country and tmdb_api_key.
-    import gc
-    import weakref
-
-    coord_a = web.JobCoordinator(data_dir=tmp_path / "coord-a")
-    coord_b = web.JobCoordinator(data_dir=tmp_path / "coord-b")
-    coord_b.config_store.write(
-        {"settings": {"country": "GB", "tmdb_api_key": "iso-key-gb"}, "series": {}},
-        writer=web.write_atomic,
-        serializer=web._dump_config_preserving_comments,
-    )
-    try:
-
-        async def check_isolation():
-            loop = asyncio.get_running_loop()
-            app_a = {"_coordinator": coord_a}
-            app_b = {"_coordinator": coord_b}
-            async with asynccontextmanager(web.flush_networks_on_cleanup)(app_b):
-                lb = web._get_network_lookups(loop, coord_b, create=True)
-                lb.pending["1"] = {"name": "NetB", "network_country": "GB", "checked": now_iso}
-                async with asynccontextmanager(web.flush_networks_on_cleanup)(app_a):
-                    la = web._get_network_lookups(loop, coord_a, create=True)
-                    assert la is not lb
-                    la.pending["1"] = {"name": "NetA", "network_country": "US", "checked": now_iso}
-                    assert (await la.read_cache(["1"]))["1"]["name"] == "NetA"
-                    assert (await lb.read_cache(["1"]))["1"]["name"] == "NetB"
-                # Exiting app_a flushed ONLY coord_a; coord_b remains pending and unpersisted.
-                assert web._read_tmdb_networks(["1"], coord_a)["1"]["name"] == "NetA"
-                assert web._read_tmdb_networks(["1"], coord_b).get("1") is None
-                assert web._get_network_lookups(loop, coord_b, create=False) is lb
-                assert "1" in lb.pending
-
-                # Verify networks() uses coord_b's country ("GB") and tmdb_api_key ("iso-key-gb") while default has none.
-                seen_keys_used: list[str] = []
-
-                def fake_tmdb_net(tid):
-                    seen_keys_used.append(web.tmdb_key())
-                    return {"name": "BBC Two", "network_country": "GB"}
-
-                monkeypatch.setattr(web, "tmdb_network", fake_tmdb_net)
-                req_b = SimpleNamespace(app=app_b, query={"tmdb": "77"})
-                resp_b = await web.networks(req_b)
-                body_b = json.loads(resp_b.text)
-                assert resp_b.status == 200
-                assert body_b["77"]["country"] == "GB"
-                assert body_b["77"]["name"] == "BBC Two"
-                assert seen_keys_used == ["iso-key-gb"]
-
-            # Verify dropped coordinator is GC'd from _network_lookups[loop] without calling cleanup.
-            ephemeral = web.JobCoordinator(data_dir=tmp_path / "coord-ephemeral")
-            ephemeral_ref = weakref.ref(ephemeral)
-            web._get_network_lookups(loop, ephemeral, create=True)
-            assert ephemeral in web._network_lookups[loop]
-            del ephemeral
-            gc.collect()
-            assert ephemeral_ref() is None
-
-        asyncio.run(check_isolation())
-        assert web._read_tmdb_networks(["1"], coord_a)["1"]["name"] == "NetA"
-        assert web._read_tmdb_networks(["1"], coord_b)["1"]["name"] == "NetB"
-        assert web._read_tmdb_networks(["77"], coord_b)["77"]["name"] == "BBC Two"
-        assert web._read_tmdb_networks(["1"]).get("1") is None
-    finally:
-        coord_a.state_db().close()
-        coord_b.state_db().close()
-
-    # 4. Malformed legacy TMDB JSON degrades gracefully without poisoning cache_entries and migrates after repair.
-    bad_dir = tmp_path / "bad-tmdb"
-    bad_dir.mkdir()
-    bad_file = bad_dir / "tmdb_networks.json"
-    bad_file.write_text("{corrupt", encoding="utf-8")
-    bad_coord = web.JobCoordinator(data_dir=bad_dir)
-    try:
-        bad_coord.state_db().migrate_all()
-        assert web._read_tmdb_networks(target=bad_coord) == {}
-        assert web._write_tmdb_networks({"1": {"name": "Tmp", "checked": now_iso}}, target=bad_coord) is False
-        assert bad_file.is_file()
-        assert not bad_coord.state_db().is_migrated(web.TMDB_NETWORKS_STORE)
-        bad_file.write_text(json.dumps({"1": {"name": "Repaired", "checked": now_iso}}), encoding="utf-8")
-        bad_coord.state_db().migrate_all()
-        assert bad_coord.state_db().is_migrated(web.TMDB_NETWORKS_STORE)
-        assert web._read_tmdb_networks(["1"], bad_coord)["1"]["name"] == "Repaired"
-    finally:
-        bad_coord.state_db().close()
-
-    # 5. Reject zero, non-numeric and oversized TMDB IDs.
-    async def check_routes():
-        h = {"X-DownStream": "1"}
-        async with TestClient(TestServer(web.app)) as client:
-            await client.post("/api/login", json={"password": "pw"}, headers=h)
-            r_n0 = await client.get("/api/networks?tmdb=0", headers=h)
-            r_nabc = await client.get("/api/networks?tmdb=abc", headers=h)
-            r_nbig = await client.get(f"/api/networks?tmdb={(1 << 63) + 1}", headers=h)
-            return r_n0.status, r_nabc.status, r_nbig.status
-
-    assert asyncio.run(check_routes()) == (400, 400, 400)
 
 
 def test_try_add_audio_redacts_credentials_in_printed_errors(tmp_path, monkeypatch, capsys):

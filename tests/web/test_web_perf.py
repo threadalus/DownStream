@@ -17,430 +17,6 @@ from tests.web.fake_sonarr import FakeSonarr
 from tests.web.web_helpers import _reload_web
 
 
-def test_networks_concurrent_preserves_cache_deduplicates_and_does_not_starve_busy(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    web.write_config({"settings": {"country": "AU"}, "auth": {}, "series": {}})
-    web.tmdb_key = lambda: "fake-key"
-    from downstream.downloader.core.engine import FakeEngine
-
-    web.sonarr_sync.set_engine(FakeEngine())
-    web.sonarr_sync.authentication_setups = lambda: []
-
-    calls = []
-    calls_lock = threading.Lock()
-    release = threading.Event()
-    slots = web.TMDB_CONCURRENCY
-
-    async def run():
-        loop = asyncio.get_running_loop()
-        saturated = asyncio.Event()
-
-        def slow_tmdb(tid):
-            with calls_lock:
-                calls.append(tid)
-                if len(calls) >= slots:
-                    loop.call_soon_threadsafe(saturated.set)
-            assert release.wait(5), "TMDB lookups were never released"
-            return {
-                "name": f"Net{tid}",
-                "logo": None,
-                "network_country": "US",
-            }
-
-        monkeypatch.setattr(web, "tmdb_network", slow_tmdb)
-        # Exercise the production executor's minimum size on a 2-core NAS.
-        monkeypatch.setattr(web.os, "cpu_count", lambda: 2)
-        executor = web.configure_executor(None)
-        await anext(executor)
-        try:
-            app = aiohttp.web.Application()
-            app.cleanup_ctx.append(web.flush_networks_on_cleanup)
-            app.router.add_get("/api/networks", web.networks)
-            app.router.add_get("/api/busy", web.busy)
-            app.router.add_get("/api/log", web.sync_log)
-            runner = aiohttp.web.AppRunner(app)
-            await runner.setup()
-            site = aiohttp.web.TCPSite(runner, "127.0.0.1", 0)
-            await site.start()
-            port = site._server.sockets[0].getsockname()[1]
-            base = f"http://127.0.0.1:{port}"
-            try:
-                async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=30)) as sess:
-
-                    async def fetch_json(path):
-                        async with sess.get(base + path) as resp:
-                            return resp.status, await resp.json()
-
-                    # Overlapping IDs 10..14 test singleflight deduplication; disjoint IDs test lost-update race.
-                    t1 = asyncio.create_task(fetch_json("/api/networks?tmdb=" + ",".join(str(i) for i in range(1, 15))))
-                    t2 = asyncio.create_task(
-                        fetch_json("/api/networks?tmdb=" + ",".join(str(i) for i in range(10, 21)))
-                    )
-                    try:
-                        await asyncio.wait_for(saturated.wait(), timeout=5)
-                        # While all TMDB_CONCURRENCY worker slots are blocked in slow_tmdb,
-                        # /api/busy and /api/log must still complete without waiting for them.
-                        r_busy, r_log = await asyncio.wait_for(
-                            asyncio.gather(fetch_json("/api/busy"), fetch_json("/api/log")),
-                            timeout=5,
-                        )
-                        assert r_busy[0] == 200 and r_log[0] == 200
-                        assert not release.is_set()
-                    finally:
-                        release.set()
-                    r1, r2 = await asyncio.gather(t1, t2)
-                    assert r1[0] == 200 and r2[0] == 200
-            finally:
-                await runner.cleanup()
-        finally:
-            await executor.aclose()
-
-    asyncio.run(run())
-
-    saved = web._read_tmdb_networks()
-    expected_ids = {str(i) for i in range(1, 21)}
-    assert set(saved) == expected_ids, f"lost cache entries: missing={expected_ids - set(saved)}"
-    # Singleflight: each of the 20 IDs should have been queried only once despite overlap on 10..14.
-    assert len(calls) == 20, f"expected 20 deduplicated TMDB calls, got {len(calls)}"
-
-
-def test_networks_persists_lookup_when_request_is_cancelled(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "fake-key")
-    release = threading.Event()
-
-    async def run():
-        loop = asyncio.get_running_loop()
-        started = asyncio.Event()
-
-        def fetch(tmdb_id):
-            loop.call_soon_threadsafe(started.set)
-            assert release.wait(5), "TMDB lookup was never released"
-            return {"name": "Network", "network_country": "US"}
-
-        monkeypatch.setattr(web, "tmdb_network", fetch)
-        async with asynccontextmanager(web.flush_networks_on_cleanup)(None):
-            request = asyncio.create_task(web.networks(SimpleNamespace(query={"tmdb": "1"})))
-            try:
-                await asyncio.wait_for(started.wait(), timeout=5)
-                request.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await request
-            finally:
-                release.set()
-            await web._get_network_lookups(loop, create=False).inflight[1]
-
-    asyncio.run(run())
-    saved = web._read_tmdb_networks(["1"]).get("1")
-    assert saved is not None, "cancelled request lost the completed TMDB lookup"
-    assert saved["name"] == "Network"
-
-
-def test_networks_cleanup_cancels_queued_lookups_and_saves_completed(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    release = threading.Event()
-    lock = threading.Lock()
-    calls = []
-    slots = web.TMDB_CONCURRENCY
-
-    async def run():
-        loop = asyncio.get_running_loop()
-        saturated = asyncio.Event()
-
-        def fetch(tmdb_id):
-            with lock:
-                calls.append(tmdb_id)
-                if len(calls) == slots + 1:
-                    loop.call_soon_threadsafe(saturated.set)
-            if tmdb_id > 1:
-                assert release.wait(5), "TMDB lookups were never released"
-            return {"name": f"Net{tmdb_id}", "network_country": "US"}
-
-        monkeypatch.setattr(web, "tmdb_network", fetch)
-        async with asynccontextmanager(web.configure_executor)(None):
-            cleanup = asynccontextmanager(web.flush_networks_on_cleanup)(None)
-            await cleanup.__aenter__()
-            lookups = web._get_network_lookups(loop, create=True)
-            try:
-                await lookups.lookup(1)
-                lookups.inflight.update({i: asyncio.create_task(lookups.lookup(i)) for i in range(2, 201)})
-                await asyncio.wait_for(saturated.wait(), timeout=5)
-            finally:
-                try:
-                    await asyncio.wait_for(cleanup.__aexit__(None, None, None), timeout=1)
-                finally:
-                    release.set()
-
-    asyncio.run(run())
-    assert sorted(calls) == list(range(1, slots + 2))
-    saved = web._read_tmdb_networks()
-    assert set(saved) == {"1"}
-    assert saved["1"]["name"] == "Net1"
-
-
-def test_networks_older_batch_does_not_overwrite_newer_lookup(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "fake-key")
-    release = threading.Event()
-    calls = 0
-
-    async def run():
-        loop = asyncio.get_running_loop()
-        slow_started = asyncio.Event()
-
-        def fetch(tmdb_id):
-            nonlocal calls
-            if tmdb_id == 2:
-                loop.call_soon_threadsafe(slow_started.set)
-                assert release.wait(5), "slow TMDB lookup was never released"
-                name = "Slow"
-            else:
-                calls += 1
-                name = "Old" if calls == 1 else "New"
-            return {"name": name, "network_country": "US"}
-
-        monkeypatch.setattr(web, "tmdb_network", fetch)
-        async with asynccontextmanager(web.flush_networks_on_cleanup)(None):
-            older = asyncio.create_task(web.networks(SimpleNamespace(query={"tmdb": "1,2"})))
-            try:
-                await asyncio.wait_for(slow_started.wait(), timeout=5)
-                lookups = web._get_network_lookups(loop, create=False)
-                owner = lookups.inflight.get(1)
-                if owner is not None:
-                    await owner
-                await lookups.flush_task
-                # Expire ID 1 while the original batch is still waiting for ID 2.
-                web._write_tmdb_networks({"1": {"checked": ""}})
-                newer = await web.networks(SimpleNamespace(query={"tmdb": "1"}))
-                assert json.loads(newer.text)["1"]["name"] == "New"
-            finally:
-                release.set()
-                await older
-
-    asyncio.run(run())
-    saved = web._read_tmdb_networks()
-    assert saved["1"]["name"] == "New"
-    assert saved["2"]["name"] == "Slow"
-
-
-def test_networks_newer_lookup_survives_in_progress_cache_write(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    names = iter(("Old", "New"))
-    monkeypatch.setattr(
-        web,
-        "tmdb_network",
-        lambda tid: {
-            "name": next(names),
-            "network_country": "US",
-        },
-    )
-    release = threading.Event()
-    write_networks = web._write_tmdb_networks
-
-    async def run():
-        loop = asyncio.get_running_loop()
-        writing_old = asyncio.Event()
-
-        def gated_write(batch, target=None):
-            if batch.get("1", {}).get("name") == "Old":
-                loop.call_soon_threadsafe(writing_old.set)
-                assert release.wait(5), "old cache write was never released"
-            return write_networks(batch, target)
-
-        monkeypatch.setattr(web, "_write_tmdb_networks", gated_write)
-        async with asynccontextmanager(web.flush_networks_on_cleanup)(None):
-            lookups = web._get_network_lookups(loop, create=True)
-            await lookups.lookup(1)
-            try:
-                await asyncio.wait_for(writing_old.wait(), timeout=5)
-                await lookups.lookup(1)
-                assert (await lookups.read_cache(["1"]))["1"]["name"] == "New"
-            finally:
-                release.set()
-            await lookups.flush_task
-
-    asyncio.run(run())
-    assert web._read_tmdb_networks(["1"])["1"]["name"] == "New"
-
-
-@pytest.mark.parametrize("failure", ["lookup", "cache-write"])
-def test_networks_error_does_not_drop_successful_lookups(tmp_path, monkeypatch, failure):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "fake-key")
-
-    def fetch(tmdb_id):
-        if failure == "lookup" and tmdb_id == 1:
-            raise ValueError("unexpected TMDB response")
-        return {"name": "Network", "network_country": "US"}
-
-    monkeypatch.setattr(web, "tmdb_network", fetch)
-    if failure == "cache-write":
-
-        def denied(*args, **kwargs):
-            raise PermissionError("network cache not writable")
-
-        monkeypatch.setattr(web, "_write_tmdb_networks", denied)
-
-    async def run():
-        async with asynccontextmanager(web.flush_networks_on_cleanup)(None):
-            return await web.networks(SimpleNamespace(query={"tmdb": "1,2"}))
-
-    response = asyncio.run(run())
-    assert response.status == 200
-    assert set(json.loads(response.text)) == ({"2"} if failure == "lookup" else {"1", "2"})
-
-
-def test_networks_cold_batch_starts_eight_lookups_at_once(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "fake-key")
-    started, release = threading.Event(), threading.Event()
-    lock = threading.Lock()
-    active = 0
-
-    def fetch(tmdb_id):
-        nonlocal active
-        with lock:
-            active += 1
-            if active == 8:
-                started.set()
-        assert release.wait(5), "TMDB lookups were never released"
-        return {"name": "Network", "network_country": "US"}
-
-    monkeypatch.setattr(web, "tmdb_network", fetch)
-
-    async def run():
-        executor = web.configure_executor(None)
-        await anext(executor)
-        try:
-            pending = asyncio.create_task(web.networks(SimpleNamespace(query={"tmdb": "1,2,3,4,5,6,7,8"})))
-            try:
-                assert await asyncio.to_thread(started.wait, 2), "fewer than eight TMDB lookups started"
-            finally:
-                release.set()
-                response = await pending
-            assert len(json.loads(response.text)) == 8
-        finally:
-            await executor.aclose()
-
-    asyncio.run(run())
-
-
-def test_networks_coalesces_cold_cache_writes(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "fake-key")
-    monkeypatch.setattr(
-        web,
-        "tmdb_network",
-        lambda tid: {"name": f"Net{tid}", "network_country": "US"},
-    )
-    ids = {str(i) for i in range(1, 21)}
-    writes = 0
-    write_networks = web._write_tmdb_networks
-
-    def count_write(batch, target=None):
-        nonlocal writes
-        writes += 1
-        return write_networks(batch, target)
-
-    monkeypatch.setattr(web, "_write_tmdb_networks", count_write)
-
-    async def run():
-        response = await web.networks(SimpleNamespace(query={"tmdb": ",".join(sorted(ids))}))
-        assert set(json.loads(response.text)) == ids
-
-        async def wait_for_cache():
-            while set(web._read_tmdb_networks()) != ids:
-                await asyncio.sleep(0.01)
-
-        await asyncio.wait_for(wait_for_cache(), timeout=5)
-
-    asyncio.run(run())
-    assert writes <= 2, f"20 cold lookups rewrote the cache {writes} times"
-
-
-def test_networks_retries_failed_write_without_another_request(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "NETWORKS_RETRY_DELAY", 0.01)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "fake-key")
-    monkeypatch.setattr(
-        web,
-        "tmdb_network",
-        lambda tid: {"name": "Network", "network_country": "US"},
-    )
-    write_networks = web._write_tmdb_networks
-    attempts = 0
-
-    async def run():
-        loop = asyncio.get_running_loop()
-        written = asyncio.Event()
-
-        def fail_once(batch, target=None):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise PermissionError("network cache temporarily not writable")
-            saved = write_networks(batch, target)
-            loop.call_soon_threadsafe(written.set)
-            return saved
-
-        monkeypatch.setattr(web, "_write_tmdb_networks", fail_once)
-        async with asynccontextmanager(web.flush_networks_on_cleanup)(None):
-            response = await web.networks(SimpleNamespace(query={"tmdb": "1"}))
-            assert json.loads(response.text)["1"]["name"] == "Network"
-            await asyncio.wait_for(written.wait(), timeout=1)
-            assert web._read_tmdb_networks(["1"])["1"]["name"] == "Network"
-
-    asyncio.run(run())
-    assert attempts == 2
-
-
-def test_networks_retries_cache_flush_after_storage_failure(tmp_path, monkeypatch):
-    web = _reload_web(tmp_path, monkeypatch)
-    monkeypatch.setattr(web, "NETWORKS_RETRY_DELAY", 0.01)
-    monkeypatch.setattr(web, "tmdb_key", lambda: "fake-key")
-    monkeypatch.setattr(
-        web,
-        "tmdb_network",
-        lambda tid: {"name": f"Net{tid}", "network_country": "US"},
-    )
-    existing = {"1": {"name": "Existing"}}
-    assert web._write_tmdb_networks(existing) is True
-    assert web._read_tmdb_networks() == existing
-    db = web.sonarr_sync.current_coordinator().state_db()
-    orig_set = db.set_cache_entries
-    failed_write = threading.Event()
-    writable = False
-
-    def flaky_set(store, items, **kwargs):
-        if store == web.TMDB_NETWORKS_STORE and not writable:
-            failed_write.set()
-            raise web.state_db.StateDBError("temporary NAS storage failure")
-        return orig_set(store, items, **kwargs)
-
-    monkeypatch.setattr(db, "set_cache_entries", flaky_set)
-
-    async def run():
-        nonlocal writable
-        async with asynccontextmanager(web.flush_networks_on_cleanup)(None):
-            response = await web.networks(SimpleNamespace(query={"tmdb": "2"}))
-            assert json.loads(response.text)["2"]["name"] == "Net2"
-            assert await asyncio.to_thread(failed_write.wait, 5), "cache flush never tried to persist"
-            assert web._read_tmdb_networks() == existing, "failed write wiped existing cache entries"
-            writable = True
-
-            response = await web.networks(SimpleNamespace(query={"tmdb": "3"}))
-            assert json.loads(response.text)["3"]["name"] == "Net3"
-
-            async def wait_for_cache():
-                while set(web._read_tmdb_networks()) != {"1", "2", "3"}:
-                    await asyncio.sleep(0.01)
-
-            await asyncio.wait_for(wait_for_cache(), timeout=5)
-
-    asyncio.run(run())
-    assert web._read_tmdb_networks(["2"])["2"]["name"] == "Net2"
-
-
 def test_runs_live_skips_scanning_completed_history_files(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
     web.sonarr_sync.RUNS_DIR.mkdir(parents=True)
@@ -776,52 +352,30 @@ async def test_catchup_checks_only_selected_ids_at_admission(tmp_path, monkeypat
     launch.assert_not_called()
 
 
-@pytest.mark.parametrize("episode_only", [True, False])
-async def test_catchup_rechecks_monitoring_changes_before_catalogue_sync(tmp_path, monkeypatch, episode_only):
+async def test_catchup_rechecks_monitoring_changes_before_catalogue_sync(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": True}
-    if episode_only:
-        series.update(statistics={"episodeCount": 1, "episodeFileCount": 1}, nextAiring="2032-01-01T00:00:00Z")
-    episodes = [_catchup_episode(1, monitored=False), _catchup_episode(2, monitored=not episode_only)]
+    series = {
+        "id": 10,
+        "tvdbId": 1,
+        "title": "Winter",
+        "monitored": True,
+        "statistics": {"episodeCount": 1, "episodeFileCount": 1},
+        "nextAiring": "2032-01-01T00:00:00Z",
+    }
+    episodes = [_catchup_episode(1, monitored=False), _catchup_episode(2, monitored=False)]
     async with _catchup_library(web, tmp_path, monkeypatch, series, episodes) as (app, fake, cache):
         await cache.refresh()
         target = web.COORDINATOR.sonarr_target()
-        request = SimpleNamespace(app=app, query={}, match_info={"tvdb": "1"})
-
-        async def monitor(enabled):
-            request.json = AsyncMock(return_value={"id": 10, "expected": not enabled, "monitored": enabled})
-            await web.monitor_title(request)
-
-        if episode_only:
-            request.match_info["episode_id"] = "101"
-        else:
-            editor = fake.monitor_series
-
-            def partial_editor(target, sid, enabled):
-                editor(target, sid, enabled)
-                return {"id": sid, "monitored": enabled}
-
-            monkeypatch.setattr(fake, "monitor_series", partial_editor)
-            await monitor(False)
-            fake.monitor_episode(target, 101, True)
-            fake.monitor_episode(target, 102, False)
-        await monitor(True)
+        request = SimpleNamespace(app=app, query={}, match_info={"tvdb": "1", "episode_id": "101"})
+        request.json = AsyncMock(return_value={"id": 10, "expected": False, "monitored": True})
+        await web.monitor_title(request)
         assert app[web.catalogue.SHELVES]["tv"].current["data"]["series"][0]["monitored"] is True
         fake.calls.clear()
-        if not episode_only:
-            stale = json.loads((await web.missing(request)).text)
-            assert stale["incomplete"]
-            assert [row["episodeId"] for row in stale["items"]] == [102]
-            assert fake.calls == []
-            await app[web.catalogue.SHELVES]["tv"].read(refresh=True)
-            fake.calls.clear()
-            assert json.loads((await web.missing(request)).text)["incomplete"]
-            await cache.refresh()
         result = json.loads((await web.missing(request)).text)
         assert [row["episodeId"] for row in result["items"]] == [101]
         assert not result["incomplete"]
         assert cache.priority == {cache.key(target, 10)}
-        assert [op for op, *_ in fake.calls] == ([] if episode_only else ["episodes"])
+        assert [op for op, *_ in fake.calls] == []
 
 
 async def test_catchup_leaves_out_an_aired_episode_its_service_has_not_released(tmp_path, monkeypatch):
@@ -930,42 +484,6 @@ async def test_upgraded_tv_catalogue_fills_managed_gaps_first(tmp_path, monkeypa
         await shelf.read(cached_only=True)
         await app[web.episode_cache.CACHE].refresh()
         assert [int(details["series_id"]) for op, _, details in fake.calls if op == "episodes"] == [12, *range(1, 10)]
-
-
-@pytest.mark.parametrize("statistics", [{}, {"episodeCount": 1, "episodeFileCount": 1, "totalEpisodeCount": 1}])
-async def test_missing_rechecks_reenabled_series_before_next_catalogue_sync(tmp_path, monkeypatch, statistics):
-    web = _reload_web(tmp_path, monkeypatch)
-    web.write_config({"series": {1: {"managed": True}}})
-    series = {"id": 10, "tvdbId": 1, "title": "Winter", "monitored": False, "statistics": statistics}
-    episode = {"id": 101, "seriesId": 10, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2025-10-01T09:00:00Z"}
-    fake = FakeSonarr(series=[series], episodes=[episode])
-    web.sonarr_sync.set_sonarr(fake)
-    coord = web.COORDINATOR
-    target = web.sonarr.SonarrTarget("https://first", "fake")
-    monkeypatch.setattr(coord, "sonarr_target", lambda: target)
-    monkeypatch.setattr(web.episode_cache.Episodes, "sync", AsyncMock())
-    app = {web.artwork.CACHE: web.artwork.Artwork(tmp_path)}
-    async with asynccontextmanager(web._catalogue_context(coord))(app):
-        snapshot = await app[web.catalogue.SHELVES]["tv"].read()
-        cache = app[web.episode_cache.CACHE]
-        key = cache.key(target, 10)
-        cache.save(key, [], snapshot["versions"]["10"])
-        request = SimpleNamespace(
-            match_info={"tvdb": "1"},
-            json=AsyncMock(return_value={"id": 10, "expected": False, "monitored": True}),
-            app=app,
-        )
-        await web.monitor_title(request)
-        fake.calls.clear()
-        missing = SimpleNamespace(query={}, app=app)
-        assert json.loads((await web.missing(missing)).text) == {"items": [], "incomplete": True}
-        assert fake.calls == []
-        assert cache.priority == {key}
-        await cache.refresh()
-        result = json.loads((await web.missing(missing)).text)
-        assert not result["incomplete"]
-        assert [item["episodeId"] for item in result["items"]] == [101]
-        assert [op for op, *_ in fake.calls] == ["episodes"]
 
 
 async def test_missing_reports_incomplete_when_eligible_episode_lists_cannot_be_read(tmp_path, monkeypatch):
@@ -1257,7 +775,7 @@ def test_missing_of_managed_skips_zero_missing_only_when_stats_are_fresh_and_com
 
 def test_json_cache_stat_error_uses_default(tmp_path, monkeypatch):
     web = _reload_web(tmp_path, monkeypatch)
-    path = web.COORDINATOR.data_path("tmdb_networks.json")
+    path = web.COORDINATOR.data_path("json_cache_stat.json")
     path.write_text('{"1": "Network"}')
     assert web.read_json_cached(path, {}) == {"1": "Network"}
     original_stat = type(path).stat
@@ -1754,7 +1272,7 @@ def test_readonly_config_refreshes_without_deepcopy(tmp_path, monkeypatch):
     first = store.read_normalized_readonly()
     assert first is store.read_normalized_readonly()
     assert store.settings_snapshot().values["workers"][0]["name"] == "one"
-    assert first["tmdb_countries"] == ("AU",)
+    assert first["hidden_series"] == ()
     with pytest.raises(TypeError):
         first["series"][1]["sources"][0]["service"] = "X"
     path.write_text("series: {2: {service: SBS}}")
