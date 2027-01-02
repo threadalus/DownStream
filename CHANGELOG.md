@@ -6,6 +6,15 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.22] - 2027-01-02
+
+### Changed
+
+- Made scrolling Movies and TV Shows smoother in large libraries. (#1161)
+- Made going back to a place far down Movies or TV Shows much faster. (#1161)
+- Opened Quality and Catch-Up faster. (#1161)
+- Kept the app responsive while downloads report progress and while typing in search. (#1161)
+
 ## [2.6.21] - 2027-01-02
 
 ### Changed
