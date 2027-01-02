@@ -28,8 +28,7 @@ class EXAMPLE(Service):
     Reference service for domain.com - a deliberately exhaustive showcase of
     EVERYTHING an downstream service can touch. It is NOT meant to operate against
     a real API. It exists so a new service author can see one canonical example of
-    every framework feature in one place. Music is the one exception: it has its
-    own reference service, MUSIC_EXAMPLE.
+    every framework feature in one place.
 
     Version: 2.2.0
     Author: sp4rk.y
