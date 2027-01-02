@@ -368,13 +368,11 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     await Promise.all([refetchRuns(), refetchLeftovers(), runtime.signInLock.isActive() ? Promise.resolve() : refetchBusy(), runtime.sync.isSyncing() ? Promise.resolve() : checkSync()]);
   }, [checkSync, refetchBusy, refetchLeftovers, refetchRuns, runtime.signInLock, runtime.sync]);
 
-  // Initial busy + sync check on mount / view / route run-id change.
   useEffect(() => {
     if (!runtime.signInLock.isActive()) void refetchBusy();
     if (!runtime.sync.isSyncing()) void checkSync();
   }, [checkSync, refetchBusy, runtime.signInLock, runtime.sync, view, run]);
 
-  // Refresh when sync finishes.
   useEffect(() => {
     const done = wasSyncingRef.current && !syncing;
     wasSyncingRef.current = syncing;
@@ -383,7 +381,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     }
   }, [syncing, refresh]);
 
-  // Refresh when SSE live run IDs change.
   useEffect(() => {
     if (liveCards === null) {
       return;
@@ -406,7 +403,6 @@ function DownloadsScreenContent({ view, run }: DownloadsScreenProps) {
     };
   }, [refresh]);
 
-  // Periodic 5s refresh while downloads are actively running.
   useEffect(() => {
     const id = window.setInterval(() => {
       if (liveRunsRef.current.length > 0) {

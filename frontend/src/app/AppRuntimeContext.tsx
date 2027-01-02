@@ -47,6 +47,7 @@ import {
   type StatePayload,
 } from '../query/index';
 import { isRecord } from '../api/schemas/primitives';
+import { RETURN_TITLE_STORAGE_KEY } from '../api/session';
 import { say } from '../ui/announcer';
 
 const SYNC_REFRESH_ROOTS = new Set<unknown>([queryKeys.state[0], queryKeys.missing[0], queryKeys.calendar[0], queryKeys.movies[0], queryKeys.runs.all[0]]);
@@ -403,7 +404,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     let preservedReturnTitle: string | null = null;
     if (resetOptions.preserveReturnTitle && typeof sessionStorage !== 'undefined') {
       try {
-        preservedReturnTitle = sessionStorage.getItem('ds:return:title');
+        preservedReturnTitle = sessionStorage.getItem(RETURN_TITLE_STORAGE_KEY);
       } catch {
         preservedReturnTitle = null;
       }
@@ -430,7 +431,7 @@ export function createAppRuntime(options: CreateAppRuntimeOptions = {}): AppRunt
     clearSessionStorageKeys();
     if (preservedReturnTitle !== null && typeof sessionStorage !== 'undefined') {
       try {
-        sessionStorage.setItem('ds:return:title', preservedReturnTitle);
+        sessionStorage.setItem(RETURN_TITLE_STORAGE_KEY, preservedReturnTitle);
       } catch {
         // Ignore storage write errors.
       }

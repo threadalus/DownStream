@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRuntimeProvider, NavigationProvider, createAppRuntime, type AppRuntime } from '../../app/index';
 import { queryKeys } from '../../query/index';
+import { MovieDetailScreen } from './MovieDetailScreen';
 import { MoviesScreen } from './MoviesScreen';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
@@ -221,7 +222,7 @@ describe('MoviesScreen and MovieDetailScreen query integration', () => {
     rt.session.enterApp();
     const invSpy = vi.spyOn(rt, 'invalidateQueries');
 
-    await mountRoute(rt, '/movies/700001', <MoviesScreen tmdb="700001" />);
+    await mountRoute(rt, '/movies/700001', <MovieDetailScreen tmdb="700001" />);
     expect(rt.queryClient.getQueryCache().find({ queryKey: queryKeys.movies })?.getObserversCount()).toBeGreaterThan(0);
 
     // Dirty ladder draft survives a background movies refresh.
@@ -283,7 +284,7 @@ describe('MoviesScreen and MovieDetailScreen query integration', () => {
     runtime = rt;
     rt.session.enterApp();
 
-    await mountRoute(rt, '/movies/700001', <MoviesScreen tmdb="700001" />);
+    await mountRoute(rt, '/movies/700001', <MovieDetailScreen tmdb="700001" />);
 
     const select = container.querySelector<HTMLSelectElement>('#mv-ladder');
     expect(select?.value).toBe('');
@@ -347,7 +348,7 @@ describe('MoviesScreen and MovieDetailScreen query integration', () => {
     runtime = rt;
     rt.session.enterApp();
 
-    await mountRoute(rt, '/movies/700001', <MoviesScreen tmdb="700001" />);
+    await mountRoute(rt, '/movies/700001', <MovieDetailScreen tmdb="700001" />);
 
     const select = container.querySelector<HTMLSelectElement>('#mv-ladder');
     const form = container.querySelector<HTMLFormElement>('form[data-setup]');

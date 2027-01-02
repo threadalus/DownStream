@@ -36,7 +36,6 @@ import {
   type MovieStatusFilter,
   type QuickPickerTarget,
 } from '../library/index';
-import { MovieDetailScreen } from './MovieDetailScreen';
 import {
   asMoviesPayload,
   bestHit,
@@ -47,9 +46,7 @@ import {
   type MovieItem,
 } from './movieHelpers';
 
-export interface MoviesScreenProps {
-  tmdb?: string;
-}
+export type MoviesScreenProps = object;
 
 const VALID_MOVIE_STATUSES: readonly string[] = MOVIE_STATUS_OPTIONS.map((o) => o.value);
 
@@ -122,7 +119,7 @@ function NoRadarrView({ hasRadarr }: { readonly hasRadarr: boolean }) {
   );
 }
 
-function MoviesShelfView() {
+export function MoviesScreen() {
   const router = useRouter();
   const runtime = useAppRuntime();
   const { svc, hasRadarr } = useAppState();
@@ -540,11 +537,4 @@ function MoviesShelfView() {
       />
     </div>
   );
-}
-
-export function MoviesScreen({ tmdb }: MoviesScreenProps) {
-  if (!tmdb) {
-    return <MoviesShelfView />;
-  }
-  return <MovieDetailScreen key={tmdb} tmdb={tmdb} />;
 }

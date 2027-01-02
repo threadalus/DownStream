@@ -1,4 +1,5 @@
 import type { ConfigDownloadProfile, ConfigQualityLadder, ConfigQualityStep, ConfigScoringRule, ConfigSeriesEntry, ConfigSnapshot, HttpClient, SeriesSummary } from '../../api/index';
+import { isRecord } from '../../api/schemas/primitives';
 import { codecName } from '../../ui/codecs';
 import { plural, type ProfileReport } from '../../ui/index';
 
@@ -120,7 +121,6 @@ export function normStep(step: ConfigQualityStep): ConfigQualityStep {
   };
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export const asDownloadProfile = (raw: unknown): ConfigDownloadProfile | null => (isRecord(raw) ? raw : null);
 
 export function ladderOf(config: ConfigSnapshot, entry: ConfigSeriesEntry = {}): string {
