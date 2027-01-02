@@ -312,7 +312,7 @@ export function ProfileReportSection({
   );
 }
 
-export interface ProfilePreviewProps {
+interface ProfilePreviewProps {
   reports: readonly ProfileReport[];
   choose?: boolean;
   selectedSources?: Record<string, string>;
@@ -320,7 +320,7 @@ export interface ProfilePreviewProps {
   resolveServiceName?: ServiceNameResolver;
 }
 
-export function ProfilePreview({
+function ProfilePreview({
   reports,
   choose = false,
   selectedSources = {},
