@@ -14,7 +14,7 @@ import subprocess  # nosec B404 - git/lsof are resolved via binaries/which, args
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -987,6 +987,7 @@ class StagedServiceRepo:
     live_head: str | None = None  # the live clone's HEAD when staged, None for a new clone
     stamp: bool = True
     live_state: str | None = None  # tracked worktree digest when pinned (path == dest)
+    dirty: bool = False  # pinned because stale and dirty without force
 
 
 _CHANGED_DURING_RELOAD = "it changed while the reload ran. Reload the configuration again."
@@ -1016,7 +1017,13 @@ def _worktree_state(dest: Path) -> str | None:
 
 
 def _pin_live_repo(
-    spec: str, dest: Path, live_head: str, *, force: bool = False, stamp: bool = True
+    spec: str,
+    dest: Path,
+    live_head: str,
+    *,
+    force: bool = False,
+    stamp: bool = True,
+    dirty: bool = False,
 ) -> StagedServiceRepo:
     return StagedServiceRepo(
         spec=spec,
@@ -1027,6 +1034,7 @@ def _pin_live_repo(
         live_head=live_head,
         stamp=stamp,
         live_state=_worktree_state(dest),
+        dirty=dirty,
     )
 
 
@@ -1055,8 +1063,11 @@ def stage_service_repo(
             raise PromotionError(_WRONG_CHECKOUT)
         if matches is None or not (live_head := head(dest)):
             return None
-        if not is_stale(stamp_for(dest), ttl) or (not force and is_dirty(dest)):
+        stale = is_stale(stamp_for(dest), ttl)
+        if not stale:
             return _pin_live_repo(spec, dest, live_head, force=force, stamp=False)
+        if not force and is_dirty(dest):
+            return _pin_live_repo(spec, dest, live_head, force=force, stamp=False, dirty=True)
         # an existing clone refreshes the branch it tracks, as `pull` does
         tracked = upstream_ref(dest)
         if tracked and tracked.startswith("refs/remotes/origin/"):
@@ -1754,6 +1765,42 @@ def _file_id(path: Path) -> tuple[int, ...] | None:
     return folder.st_dev, folder.st_ino, file.st_dev, file.st_ino
 
 
+def _canonical_lock_key(dest: Path) -> Path:
+    lock_path = _refresh_lock_path(dest)
+    return lock_path.parent.resolve(strict=False) / lock_path.name
+
+
+@contextmanager
+def _hold_clone_locks(dests: Iterable[Path]) -> Iterator[None]:
+    """Acquire per-clone locks in canonical path order before taking ``services.RELOAD_LOCK``."""
+    ordered = sorted({_canonical_lock_key(dest): dest for dest in dests}.items())
+    with ExitStack() as stack:
+        for _, dest in ordered:
+            stack.enter_context(in_process_file_lock(_refresh_lock_path(dest)))
+        yield
+
+
+def resolve_staged_repo_local(spec: str, dest: Path, staged: StagedServiceRepo | None) -> Path | None:
+    """Resolve ``spec`` against already-staged clones without acquiring clone locks or touching the network."""
+    _, _, dest_name = parse_spec(spec)
+    if not _valid_clone_name(dest_name, spec):
+        return None
+    if staged is not None:
+        if staged.dirty:
+            raise DirtyServiceRepo(dest, shown_address(spec))
+        return dest
+    if _clone_state(dest, spec) != "present":
+        return None
+    matches = _matches_checkout(dest, spec)
+    if matches is None:
+        log.warning(_UNCHECKED_CHECKOUT)
+        return dest
+    if not matches:
+        log.error(_WRONG_CHECKOUT)
+        return None
+    return dest
+
+
 class StagedServiceRepos:
     """The candidate clones of one config reload, held in a ``.staging-*`` dir until promotion or cleanup."""
 
@@ -1816,9 +1863,13 @@ class StagedServiceRepos:
     @contextmanager
     def hold_for_import(self) -> Iterator[None]:
         """Keep in-process refreshes out from the final revision check through import."""
-        with ExitStack() as stack:
-            for dest in sorted(repo.dest for repo in self.repos):
-                stack.enter_context(in_process_file_lock(_refresh_lock_path(dest)))
+        with _hold_clone_locks(repo.dest for repo in self.repos):
+            yield
+
+    @contextmanager
+    def hold_for_rollback(self) -> Iterator[None]:
+        """Acquire clone locks for uncommitted promotions in canonical order before ``RELOAD_LOCK``."""
+        with _hold_clone_locks(staged.dest for staged, _ in self._undo):
             yield
 
     def promote(self) -> None:
