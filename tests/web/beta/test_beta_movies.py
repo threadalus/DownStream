@@ -1327,7 +1327,7 @@ def test_movie_quick_picker_rejects_replaced_audio(downstream, tmp_path, page):
     with page.expect_response("**/api/movies/700001/download") as response:
         download.click()
     assert response.value.status == 400
-    expect(picker.get_by_role("alert")).to_have_text("Selected tracks changed. Review this download again.")
+    expect(picker.get_by_role("alert")).to_have_text("Selected tracks changed. Search again.")
     assert not started(server)
 
 

@@ -378,6 +378,18 @@ def test_bad_worker_video_options_do_not_hide_another_listing(monkeypatch, tmp_p
     assert str(error) == "DownStream could not verify the remote video. Update the worker or choose another source."
 
 
+def test_off_review_does_not_blame_the_worker_for_one_unverified_part():
+    parts = [{**preview_part(manifest(SDR), "NF", "show", {}), "title": {"part": n}} for n in (1, 2)]
+    del parts[1]["download_video_ids"]
+    with pytest.raises(sync.ReviewError) as partial:
+        sync._off_review_parts(parts, True)
+    assert str(partial.value) == sync.REVIEW_UNVERIFIED
+    del parts[0]["download_video_ids"]
+    with pytest.raises(sync.ReviewError) as none:
+        sync._off_review_parts(parts, True)
+    assert str(none.value) == sync.REMOTE_TRACKS_UNVERIFIED
+
+
 @pytest.mark.parametrize("adapter", ["AMZN"], indirect=True)
 @pytest.mark.parametrize("priority", [[], ["HDR10", "SDR"]])
 def test_off_review_retries_a_refused_listing_with_the_download_filters(

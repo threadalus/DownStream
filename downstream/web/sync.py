@@ -4088,18 +4088,19 @@ def submit_job(
         and not coord.is_builtin_backend(backend_name)
         and (explicit_ids or payload.get("reviewed_tracks") or payload.get("reviewed_video_ids"))
     ):
-        health = engine.system.health()
-        if payload.get("reviewed_tracks") and CAPABILITY_REVIEWED_TRACKS not in health.capabilities:
-            raise EngineError(
-                APIErrorCode.INVALID_PARAMETERS,
-                f"Remote worker {backend_name} cannot verify reviewed tracks. Update the worker or choose another worker.",
-            )
-        if explicit_ids and CAPABILITY_TRACK_IDS not in health.capabilities:
-            raise EngineError(
-                APIErrorCode.INVALID_PARAMETERS,
-                f"Remote worker {backend_name} does not support explicit track-ID selection; "
-                "update the worker or run this download on a worker that supports track IDs.",
-            )
+        if explicit_ids or payload.get("reviewed_tracks"):
+            health = engine.system.health()
+            if payload.get("reviewed_tracks") and CAPABILITY_REVIEWED_TRACKS not in health.capabilities:
+                raise EngineError(
+                    APIErrorCode.INVALID_PARAMETERS,
+                    f"Remote worker {backend_name} cannot verify reviewed tracks. Update the worker or choose another worker.",
+                )
+            if explicit_ids and CAPABILITY_TRACK_IDS not in health.capabilities:
+                raise EngineError(
+                    APIErrorCode.INVALID_PARAMETERS,
+                    f"Remote worker {backend_name} does not support explicit track-ID selection; "
+                    "update the worker or run this download on a worker that supports track IDs.",
+                )
         if isinstance(run, EpisodeRun) and batch and coord.is_paused(batch):
             if not coord.await_job_resume(
                 run.id,
@@ -7773,6 +7774,7 @@ REMOTE_TRACKS_UNVERIFIED = "DownStream could not verify the remote video. Update
 REVIEW_UNVERIFIED = (
     "DownStream could not verify the requested video. Check your download settings or choose another source."
 )
+REVIEW_AGAIN = "Review this download again."
 REVIEW_ERRORS = (EngineError, JobFailed, KeyError, TypeError, ValueError, OSError, requests.RequestException)
 
 
@@ -7799,6 +7801,11 @@ def _probe_failure(error: Exception, off_review: bool) -> Exception:
     return error
 
 
+def has_preview(parts: list[dict]) -> bool:
+    """Whether the worker told which tracks a job would keep. An older worker, or a job with --enrich, tells none."""
+    return any("download_video_ids" in part for part in parts)
+
+
 def _off_review_parts(parts: list[dict], remote_worker: bool) -> dict[str, dict]:
     unavailable = REMOTE_TRACKS_UNVERIFIED if remote_worker else REVIEW_UNVERIFIED
     chosen: dict[str, dict] = {}
@@ -7806,6 +7813,8 @@ def _off_review_parts(parts: list[dict], remote_worker: bool) -> dict[str, dict]
         number = (part.get("title") or {}).get("part") or 0
         if type(number) is not int or number < 0 or str(number) in chosen:
             raise ReviewError(unavailable)
+        if "download_video_ids" not in part and has_preview(parts):  # the worker is current: this part is the gap
+            raise ReviewError(REVIEW_UNVERIFIED)
         ids = part.get("download_video_ids")
         if (
             not isinstance(ids, list)
@@ -7824,23 +7833,25 @@ def _off_review_parts(parts: list[dict], remote_worker: bool) -> dict[str, dict]
     return chosen
 
 
-def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> None:
+def pin_preview(request: dict, reviewed: list[dict], preview: list[dict], again: str = REVIEW_AGAIN) -> None:
     """Keep the job's filters when the worker lists tracks without predicting its selection."""
     if not reviewed or not preview:
-        raise ReviewError("Selected parts changed. Review this download again.")
+        raise ReviewError(f"Selected parts changed. {again}")
+    if any(part.get("download_video_ids") == [] and "download_tracks" not in part for part in preview):
+        raise ReviewError("No available tracks match your download settings. Change them or choose another source.")
     if all("download_tracks" not in part for part in preview):
         return
     originals = {str((part.get("title") or {}).get("part") or 0): part for part in reviewed}
     pins = {}
     for part in preview:
         number = str((part.get("title") or {}).get("part") or 0)
-        chosen = part.get("download_tracks")
+        if "download_tracks" not in part:
+            raise ReviewError(f"DownStream could not verify the tracks of every part. {again}")
+        chosen = part["download_tracks"]
         if not isinstance(chosen, dict) or chosen.keys() != {"video", "audio", "subtitles"}:
-            raise ReviewError(
-                "DownStream could not verify the tracks. Update the worker and review this download again."
-            )
+            raise ReviewError(f"DownStream could not verify the tracks. Update the worker. {again}")
         if number not in originals or number in pins:
-            raise ReviewError("Selected parts changed. Review this download again.")
+            raise ReviewError(f"Selected parts changed. {again}")
         for kind in ("video", "audio", "subtitles"):
             listed = [t for t in originals[number].get(kind) or [] if t.get("id")]
             available = [reviewed_track_id(t) for t in listed]
@@ -7853,13 +7864,28 @@ def pin_preview(request: dict, reviewed: list[dict], preview: list[dict]) -> Non
                     if t.get("sdh") and not matching_languages(t.get("language"), plain, exact=True)
                 )
             if not isinstance(chosen[kind], list) or any(key not in available for key in chosen[kind]):
-                raise ReviewError("Selected tracks changed. Review this download again.")
+                raise ReviewError(f"Selected tracks changed. {again}")
             if any(available.count(key) > 1 for key in chosen[kind]):
                 return  # Indistinguishable HLS renditions need the job's filters.
         pins[number] = chosen
     if len(pins) != len(reviewed):
-        raise ReviewError("Selected parts changed. Review this download again.")
+        raise ReviewError(f"Selected parts changed. {again}")
     request["reviewed_tracks"] = pins
+
+
+def pin_review(
+    request: dict, reviewed: list[dict], preview: Callable[[dict], list[dict]], again: str = REVIEW_AGAIN
+) -> None:
+    """Pin the job's own picks. The listing matched the review already, so a worker that fails this second listing
+    keeps the job's filters, as one without a preview does."""
+    try:
+        picks = preview(request)
+    except EngineError as e:
+        if e.code is APIErrorCode.AUTH_FAILED:
+            raise
+        trace(f"reviewed tracks not pinned, the worker gave no preview ({no_credentials(e)})")
+        return
+    pin_preview(request, reviewed, picks, again)
 
 
 def _unscored_review(
@@ -8332,6 +8358,7 @@ def apply_ladder_tracks(
     listed_fallback: dict | None = None,
     *,
     preview: Callable[[dict], list[dict]] | None = None,
+    again: str = REVIEW_AGAIN,
 ) -> int:
     if "profile" in ladder:
         explicit_v = list(request.get("video_ids") or ())
@@ -8353,7 +8380,7 @@ def apply_ladder_tracks(
                 stamp != choice.public(listing)["stamp"]
                 and stamp != choice.public(listing, previous_parts=episodes)["stamp"]
             ):
-                raise ValueError("Selected tracks changed. Review this download again.")
+                raise ValueError(f"Selected tracks changed. {again}")
         if (choice.reasons or not choice.tier) and not all_explicit:
             raise ValueError(", ".join(choice.reasons))
         if not all_explicit and "_upgrade_file" in show:
@@ -8464,7 +8491,7 @@ def apply_ladder_tracks(
             else:
                 request["profile_original_audio"] = originals
         if preview and stamp and not has_explicit_ids:
-            pin_preview(request, episodes, preview(request))
+            pin_review(request, episodes, preview, again)
         return choice.tier or 0
     found = quality.climb(ladder, episodes, bool(request.get("generate_dv")))
     blind = None
@@ -8546,8 +8573,8 @@ def apply_ladder_tracks(
         request.clear()
         request.update(fixed)
         trace(f"no {', '.join(sorted(missing))} subtitles on {show['service']}: downloading {subs_what(fixed)}")
-    if preview and show.get("_track_stamp") and not blind:
-        pin_preview(request, episodes, preview(request))
+    if preview and show.get("_track_stamp") and not blind and has_preview(episodes):
+        pin_review(request, episodes, preview, again)
     return number
 
 
