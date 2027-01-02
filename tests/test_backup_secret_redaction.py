@@ -18,7 +18,7 @@ import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
-from tests.test_unified_route_auth_matrix import _reload_web
+from tests.web.web_helpers import _reload_web
 
 
 def _make_canary_sentinels() -> dict[str, str]:

@@ -36,8 +36,6 @@ def probe(case, monkeypatch):
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.stem)
 def test_each_episode_is_found_where_it_is_on_the_service(path, monkeypatch):
     case = json.loads(path.read_text())
-    if case.get("known_bug_available"):
-        pytest.xfail(case["known_bug_available"])
     found = probe(case, monkeypatch)
     # where each episode is asked on the service: what a download does with it (how it was found may say more or less)
     got = {str(k): v["service"] for k, v in found["available"].items()}
@@ -47,15 +45,10 @@ def test_each_episode_is_found_where_it_is_on_the_service(path, monkeypatch):
         f"{case['title']}: {len(wrong)} episodes found elsewhere than before (now, before): {dict(list(wrong.items())[:5])}"
     )
     if "titlesAgree" in found:  # said by the page's check since Sonarr 5's titles in your language
-        if case.get("known_bug_titles"):  # where each episode is found still holds above
-            assert found["titlesAgree"] != case["expect"]["titlesAgree"], "fixed: drop known_bug_titles from the case"
-            pytest.xfail(case["known_bug_titles"])
         assert found["titlesAgree"] == case["expect"]["titlesAgree"]
 
 
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.stem)
 def test_no_season_map_is_offered_that_the_episodes_dont_need(path, monkeypatch):
     case = json.loads(path.read_text())
-    if case.get("known_bug"):
-        pytest.xfail(case["known_bug"])
     assert probe(case, monkeypatch)["season_map"] == case["expect"]["season_map"]
