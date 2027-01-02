@@ -16,6 +16,7 @@ from playwright.sync_api import Page, expect
 from beta_harness import (
     FILM,
     FILM_PAGES,
+    SETTLED,
     _until_route,
     assert_accessible,
     configured,
@@ -29,7 +30,6 @@ ON_DISK = {"id": 2, "tmdbId": 700002, "title": "Night Ferry", "year": 2019, "mon
 NOWHERE = {"id": 3, "tmdbId": 700003, "title": "Quiet Coast", "year": 2024, "monitored": True, "hasFile": False}
 LADDER = {"name": "1080p", "steps": [{"codec": "", "range": "", "min": 1080, "max": 1080}]}
 UNSEARCHED = "The last search doesn’t cover the file Radarr has now. Search again before replacing it."
-SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
 
 
 def open_library(page: Page):

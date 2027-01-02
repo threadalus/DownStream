@@ -489,9 +489,6 @@ class FakeAuth:
         self.relay_inputs: list[tuple[str, str]] = []
         self._seq = 0
 
-    def seed_prompt(self, session_id: str, state: PromptState) -> None:
-        self.prompts[session_id] = state
-
     async def list_profiles(
         self,
         *,

@@ -631,7 +631,7 @@ def perform_download(
     except click.BadParameter as exc:
         raise APIError(APIErrorCode.INVALID_PARAMETERS, exc.format_message()) from exc
 
-    except Exception as exc:  # noqa: BLE001 - propagate to caller
+    except Exception as exc:
         log.error(f"Download execution failed: {exc}")
         log.debug("Stdout: %s", stdout_capture.getvalue())
         log.debug("Stderr: %s", stderr_capture.getvalue())
@@ -961,15 +961,11 @@ class DownloadQueueManager:
         for queue in self._subscribers.pop(job.job_id, []):
             put_latest(queue, None)
         self._prune_retained_jobs(exclude_job_id=job.job_id)
-        self.schedule_pending_reload()
+        schedule_pending_reload()
 
     def busy_services(self) -> set[str]:
         """Tags with a job that has not reached a terminal status; queued jobs count so none starts on half-swapped code."""
         return {job.service for job in self._jobs.values() if job.status not in TERMINAL_STATUSES}
-
-    def schedule_pending_reload(self) -> None:
-        """Swap in staged service updates whose last job has finished, off the event loop."""
-        schedule_pending_reload()
 
     def cancel_job(self, job_id: str) -> bool:
         """Cancel a job that has the queued or the downloading status."""

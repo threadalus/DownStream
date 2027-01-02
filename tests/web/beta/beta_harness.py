@@ -974,21 +974,6 @@ def upgrades(server, page: Page) -> dict:
     return page.request.get(f"{server.url}/api/upgrades").json()
 
 
-def with_files(route: Route) -> None:
-    """GET /api/upgrades with each find's file id, which the page sends back with Replace (#535). main's server records it
-    (#533), this branch's may not yet: the fake Sonarr's file of an episode is its id plus 500 (episodes), so the same either way,
-    and never the episode's own id, so a page that sent episode ids for file ids fails."""
-    answer = route.fetch()
-    found = answer.json()
-    route.fulfill(
-        response=answer,
-        json={
-            **found,
-            "items": [{"episodeFileId": i["episodeId"] + 500, **i} for i in found["items"]],
-        },
-    )
-
-
 def checked(server, page: Page) -> dict:
     """A check started, waited on to its end: UPGRADE_PAUSE, two seconds between two asks of a service, is none here."""
     server.web.UPGRADE_PAUSE = 0
@@ -1398,6 +1383,53 @@ def save_config(page: Page, url: str, units: dict):
 
 
 SETTLED = "() => document.getAnimations().every(a => a.effect.getTiming().iterations === Infinity)"
+
+
+def closed(page: Page) -> None:
+    """Wait for the nested sheet to close and leave only Settings open."""
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+    page.wait_for_function(SETTLED)
+
+
+def fake_push_script(endpoint: str) -> str:
+    """Use the page's next permission choice, defaulting to granted."""
+    return """(() => {
+  let sub = null, perm = 'default';
+  const made = endpoint => ({ endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'k', auth: 'a' } }),
+    unsubscribe: async () => { sub = null; return true; } });
+  PushManager.prototype.getSubscription = async function () { return sub; };
+  PushManager.prototype.subscribe = async function () { return sub = made(%s); };
+  Object.defineProperty(Notification, 'permission', { configurable: true, get: () => perm });
+  Notification.requestPermission = async () => perm = window.__grant || 'granted';
+})()""" % json.dumps(endpoint)
+
+
+def answer(page: Page, path: str, body, status: int = 200) -> None:
+    """The server's answer to /api/<path> replaced: JSON, or its own words (text/plain) when refused."""
+    text, kind = (body, "text/plain") if status >= 400 else (json.dumps(body), "application/json")
+    page.route(
+        re.compile(rf"/api/{path}(\?.*)?$"),
+        lambda route: route.fulfill(status=status, body=text, content_type=kind),
+    )
+
+
+def stream(page: Page) -> list[Route]:
+    """The live stream held silent until the test answers it with sse()."""
+    routes: list[Route] = []
+    page.route(re.compile(r"/api/runs/live$"), lambda route: routes.append(route))
+    return routes
+
+
+def sse(*sends: list, retry: int = 600000, mark: str | None = None) -> dict:
+    """The stream's answer, a message for each send (with the queue's mark, its id, when given), then quiet until it is
+    asked again after retry ms."""
+    head = "" if mark is None else f"id: {mark}\n"
+    return {
+        "status": 200,
+        "content_type": "text/event-stream",
+        "body": f"retry: {retry}\n\n" + "".join(f"{head}data: {json.dumps(send)}\n\n" for send in sends),
+    }
 
 
 def is_webkit(page: Page) -> bool:

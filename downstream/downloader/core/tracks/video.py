@@ -490,6 +490,9 @@ class Video(Track):
                     binaries.FFProbe,
                     "-v",
                     "error",
+                    # without it ffprobe walks every moof of a fragmented MP4 to read the header
+                    "-seekable",
+                    "0",
                     "-select_streams",
                     "v:0",
                     "-show_entries",

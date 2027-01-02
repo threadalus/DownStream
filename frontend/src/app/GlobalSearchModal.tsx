@@ -1,3 +1,4 @@
+import { closeNativeDialog, openNativeDialog } from '../features/library/libraryState';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter, useRouterState } from '@tanstack/react-router';
 import {
@@ -17,14 +18,21 @@ import {
   qualityName,
 } from '../ui/index';
 import { useAppRuntime, useAppState } from './AppRuntimeContext';
-import { useMovedOn, useNavigation } from './NavigationContext';
+import { useMovedOn, useNavigation, useNavigationState } from './NavigationContext';
+
+/** What a keystroke compares, worked out once per title. */
+interface SearchIndex {
+  readonly title: string;
+  readonly text: string;
+  readonly words: readonly string[];
+}
 
 interface SearchResultItem {
   readonly id: string;
   readonly episodeKey?: string;
   readonly kind: 'movie' | 'series' | 'episode';
   readonly title: string;
-  readonly searchText: string;
+  readonly match: SearchIndex;
   readonly meta: string;
   readonly quality?: string;
   readonly poster?: string;
@@ -57,31 +65,26 @@ function asUnknownArray(value: unknown): unknown[] {
   return Array.isArray(value) ? (value as unknown[]) : [];
 }
 
-function scoreMatch(
-  title: string,
-  searchText: string,
-  query: string,
-  tokens: readonly string[],
-): number | null {
-  const lowerTitle = title.toLowerCase();
-  const lowerAll = searchText.toLowerCase();
+function indexText(title: string, searchText: string): SearchIndex {
+  const text = searchText.toLowerCase();
+  return { title: title.toLowerCase(), text, words: text.split(/[\s\-_:/.,]+/).filter(Boolean) };
+}
+
+const byTitle = new Intl.Collator();
+
+function scoreMatch({ title, text, words }: SearchIndex, query: string, tokens: readonly string[]): number | null {
   for (const token of tokens) {
-    if (!lowerAll.includes(token)) {
+    if (!text.includes(token)) {
       return null;
     }
   }
-  if (lowerTitle === query) {
+  if (title === query) {
     return 0;
   }
-  if (lowerTitle.startsWith(query)) {
+  if (title.startsWith(query)) {
     return 1;
   }
-  const words = lowerAll.split(/[\s\-_:/.,]+/).filter(Boolean);
-  const allPrefix = tokens.every((tok) => words.some((word) => word.startsWith(tok)));
-  if (allPrefix) {
-    return 2;
-  }
-  return 3;
+  return tokens.every((token) => words.some((word) => word.startsWith(token))) ? 2 : 3;
 }
 
 function itemSelector(item: SearchResultItem): string {
@@ -100,38 +103,17 @@ function rankSearchItems(
   }
   const scored: Array<{ item: SearchResultItem; score: number }> = [];
   for (const item of items) {
-    const score = scoreMatch(item.title, item.searchText, trimmed, tokens);
+    const score = scoreMatch(item.match, trimmed, tokens);
     if (score !== null) {
       scored.push({ item, score });
     }
   }
-  scored.sort((a, b) => a.score - b.score || a.item.title.localeCompare(b.item.title));
+  scored.sort((a, b) => a.score - b.score || byTitle.compare(a.item.title, b.item.title));
   return scored
     .map((s) => s.item)
     .filter((item, index) => index < 24 || itemSelector(item) === returnedTo);
 }
 
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 function collectSeriesServices(
   tvdbId: string,
@@ -192,7 +174,7 @@ function extractEpisodeItem(raw: unknown): (SearchResultItem & { episodeKey: str
     id: `${episodeKey}:${displayTitle}`,
     kind: 'episode',
     title: displayTitle,
-    searchText: [seriesTitle, code, epTitle].filter(Boolean).join(' '),
+    match: indexText(displayTitle, [seriesTitle, code, epTitle].filter(Boolean).join(' ')),
     meta: metaParts.join(' · '),
     ...(qualityRaw ? { quality: qualityName(qualityRaw) } : {}),
     ...(poster ? { poster } : {}),
@@ -202,11 +184,12 @@ function extractEpisodeItem(raw: unknown): (SearchResultItem & { episodeKey: str
 }
 
 interface GlobalSearchDialogProps {
-  query: string;
+  savedQuery: string;
   savedScrollTop: number;
 }
 
-function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) {
+function GlobalSearchDialog({ savedQuery, savedScrollTop }: GlobalSearchDialogProps) {
+  const [query, setQuery] = useState(savedQuery);
   const router = useRouter();
   const pathname = useRouterState({
     select: (s) => (s.resolvedLocation ?? s.location).pathname,
@@ -215,11 +198,10 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
   const { state, hasRadarr, svc } = useAppState();
   const {
     closeGlobalSearch,
-    updateGlobalSearch,
     saveReturnAnchor,
-    pendingSearchItemSelector,
     clearPendingSearchItemSelector,
   } = useNavigation();
+  const { pendingSearchItemSelector } = useNavigationState();
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -247,19 +229,27 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     refetchOnWindowFocus: false,
   });
   const missingData = missingQuery.isFetchedAfterMount ? missingQuery.data : undefined;
+  const missingError = missingQuery.isFetchedAfterMount ? missingQuery.error : null;
   const problems = [
-    moviesQuery.error?.message,
+    hasRadarr && moviesQuery.error?.message,
     calendarQuery.error?.message,
-    missingQuery.isFetchedAfterMount && missingQuery.error?.message,
-    missingData?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.',
+    missingError?.message ??
+      (missingData?.incomplete && 'DownStream is still reading episodes from Sonarr. Try again shortly.'),
   ].filter(Boolean);
+
+  const retry = () => {
+    if (hasRadarr && moviesQuery.error) void moviesQuery.refetch();
+    if (calendarQuery.error) void calendarQuery.refetch();
+    if (missingError || missingData?.incomplete) void missingQuery.refetch();
+    inputRef.current?.focus();
+  };
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) {
       return;
     }
-    openDialog(dialog);
+    openNativeDialog(dialog);
     if (bodyRef.current) {
       bodyRef.current.scrollTop = restored.scrollTop;
     }
@@ -294,7 +284,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       dialog.removeEventListener('cancel', onCancel);
       window.removeEventListener('mousedown', ignoreSecondPress, true);
       window.removeEventListener('click', ignoreSecondPress, true);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
     };
   }, [restored, movedOnRef, clearPendingSearchItemSelector, closeGlobalSearch]);
 
@@ -302,7 +292,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
-    updateGlobalSearch({ query: next, scrollTop: 0 });
+    setQuery(next);
   };
 
   const { seriesItems, movieItems, episodeItems, suggestions } = useMemo(() => {
@@ -329,7 +319,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
         id: `series:${String(tvdb)}`,
         kind: 'series',
         title,
-        searchText: `${title} ${yearText}`.trim(),
+        match: indexText(title, `${title} ${yearText}`.trim()),
         meta,
         ...(ladder && ladder !== 'off' ? { quality: ladder } : {}),
         ...(poster ? { poster } : {}),
@@ -381,7 +371,7 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
           id: `movie:${String(tmdb)}`,
           kind: 'movie',
           title,
-          searchText: `${title} ${yearText}`.trim(),
+          match: indexText(title, `${title} ${yearText}`.trim()),
           meta: [yearText, statusLabel].filter(Boolean).join(' · '),
           ...(bestQuality ? { quality: qualityName(bestQuality) } : {}),
           ...(poster ? { poster } : {}),
@@ -461,7 +451,6 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
     }
     event.preventDefault();
     const currentScrollTop = bodyRef.current?.scrollTop ?? 0;
-    updateGlobalSearch({ scrollTop: currentScrollTop });
     saveReturnAnchor(item.to, {
       scrollTop: 0,
       fromGlobalSearch: {
@@ -573,17 +562,12 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
       </div>
 
       {problems.length > 0 ? (
-        <div className="gs-sec-h" role="status">
-          Results are incomplete. {[...new Set(problems)].join(' ')}
+        <div className="gs-sec-h">
+          <span role="status">Results are incomplete. {[...new Set(problems)].join(' ')}</span>
+          <button type="button" className="btn sm" onClick={retry}>Retry</button>
         </div>
       ) : null}
-      <div
-        ref={bodyRef}
-        className="gs-body"
-        onScroll={(event) => {
-          updateGlobalSearch({ scrollTop: event.currentTarget.scrollTop });
-        }}
-      >
+      <div ref={bodyRef} className="gs-body">
         {tokens.length === 0 ? (
           <div className="gs-empty">
             <div className="t">Try a search</div>
@@ -625,9 +609,9 @@ function GlobalSearchDialog({ query, savedScrollTop }: GlobalSearchDialogProps) 
 }
 
 export function GlobalSearchModal() {
-  const { overlay } = useNavigation();
+  const { overlay } = useNavigationState();
   if (overlay.kind !== 'global-search') {
     return null;
   }
-  return <GlobalSearchDialog query={overlay.query} savedScrollTop={overlay.scrollTop} />;
+  return <GlobalSearchDialog savedQuery={overlay.query} savedScrollTop={overlay.scrollTop} />;
 }

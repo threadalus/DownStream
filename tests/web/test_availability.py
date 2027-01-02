@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import importlib
+import asyncio
+import gc
 import json
 import secrets
 import threading
@@ -19,9 +20,10 @@ from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.engine import FakeEngine
 from downstream.downloader.core.engine.types import EnginePaths
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import availability, quality
+from downstream.web import availability, quality, sources
 from downstream.web.coordinator import JobCoordinator
 from tests.web.cache_helpers import seed_availability
+from tests.web.web_helpers import _reload_web
 
 FOUR_K_LADDER: dict[str, Any] = {
     "name": "4K-1080p",
@@ -51,15 +53,6 @@ FBI_CONFIG: dict[str, Any] = {
     },
     "quality_ladders": [FOUR_K_LADDER, TEN_EIGHTY_LADDER],
 }
-
-
-def _reload_web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
-    import downstream.web.sync as sync_mod
-    import downstream.web.web as web_mod
-
-    importlib.reload(sync_mod)
-    return importlib.reload(web_mod)
 
 
 def _simple_title_key(title: str) -> str:
@@ -1301,6 +1294,164 @@ def _setup_delta_app(
     return web_mod, fake, password, app
 
 
+async def test_overlapping_availability_requests_share_the_corrected_listing(tmp_path, monkeypatch):
+    original = "https://www.stan.com.au/watch/fbi"
+    web, fake, password, app = _setup_delta_app(tmp_path, monkeypatch, show_cfg={"service": "STAN", "title": original})
+    path = "/api/series/349422/availability"
+    async with TestClient(TestServer(app)) as client:
+        login = await client.post("/api/login", json={"password": password}, headers={"X-DownStream": "1"})
+        assert login.status == 200
+        assert (await client.get(path)).status == 200
+        config = web.read_config()
+        config["series"][349422]["title"] = "corrected"
+        web.write_config(config)
+        fake._catalogue.titles["STAN", "corrected"] = _episode_list({1: 4})
+        fake._catalogue.tracks["STAN", "corrected"] = fake._catalogue.tracks["STAN", original]
+
+        # Both readers see the pre-save result before either can finish checking the new listing.
+        readers = threading.Barrier(2, timeout=5)
+        read = web._read_availability_entry
+
+        def read_together(*args):
+            entry = read(*args)
+            readers.wait()
+            return entry
+
+        with monkeypatch.context() as patch:
+            patch.setattr(web, "_read_availability_entry", read_together)
+            responses = await asyncio.gather(client.get(path), client.get(path))
+        for response in responses:
+            assert response.status == 200
+            rows = (await response.json())["services"]
+            assert any(row["service"] == "STAN" and row["url"] == "corrected" and row["seasons"] for row in rows)
+        assert [args for op, args, _ in fake.calls if op == "catalogue.list_titles" and args[0] == "STAN"] == [
+            ("STAN", original),
+            ("STAN", "corrected"),
+        ]
+        assert (await (await client.get(path)).json())["cached"]
+
+
+async def test_cancelling_one_availability_caller_keeps_the_shared_probe_running(tmp_path, monkeypatch):
+    show = {"service": "STAN", "title": "https://www.stan.com.au/watch/fbi"}
+    web, fake, _, _ = _setup_delta_app(tmp_path, monkeypatch, show_cfg=show)
+    context = await web._tv_services(web.COORDINATOR, web.read_config())
+    serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
+    started, release = threading.Event(), threading.Event()
+    original = fake._catalogue.list_titles
+
+    async def list_titles(*args, **kwargs):
+        started.set()
+        await asyncio.to_thread(release.wait, 10)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(fake._catalogue, "list_titles", list_titles)
+
+    def refresh():
+        return web._refresh_series(
+            web.COORDINATOR, serie, show, context, time.time_ns(), requested_services=["STAN"], cache={}
+        )
+
+    first = asyncio.create_task(refresh())
+    second = asyncio.create_task(refresh())
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    finally:
+        release.set()
+    result = await second
+    assert [(row["status"], row["url"]) for row in result["services"]] == [("found", show["title"])]
+    assert [args for op, args, _ in fake.calls if op == "catalogue.list_titles"] == [("STAN", show["title"])]
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+async def test_failed_shared_availability_probe_is_observed_and_retryable(tmp_path, monkeypatch, abandoned):
+    show = {"service": "STAN", "title": "https://www.stan.com.au/watch/fbi"}
+    web, _, _, _ = _setup_delta_app(tmp_path, monkeypatch, show_cfg=show)
+    context = await web._tv_services(web.COORDINATOR, web.read_config())
+    serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
+    started, release = threading.Event(), threading.Event()
+    finished = asyncio.Event()
+
+    def fail_merge(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        raise OSError("cache unavailable")
+
+    def refresh():
+        return web._refresh_series(
+            web.COORDINATOR, serie, show, context, time.time_ns(), requested_services=["STAN"], cache={}
+        )
+
+    loop = asyncio.get_running_loop()
+    errors = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _, error: errors.append(error["message"]))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(web, "_merge_availability_cache", fail_merge)
+            first = asyncio.create_task(refresh())
+            second = asyncio.create_task(refresh())
+            assert await asyncio.to_thread(started.wait, 5)
+            (shared,) = web.COORDINATOR.availability_probes.values()
+            shared.add_done_callback(lambda _: finished.set())
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            if abandoned:
+                second.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await second
+            release.set()
+            if not abandoned:
+                with pytest.raises(OSError, match="cache unavailable"):
+                    await second
+            await asyncio.wait_for(finished.wait(), 5)
+            assert not web.COORDINATOR.availability_probes
+            del first, second, shared
+            gc.collect()
+            assert errors == []
+    finally:
+        release.set()
+        loop.set_exception_handler(previous_handler)
+
+    result = await refresh()
+    assert [(row["status"], row["url"]) for row in result["services"]] == [("found", show["title"])]
+
+
+async def test_corrected_match_does_not_wait_for_the_previous_listing(tmp_path, monkeypatch):
+    corrected = "https://www.stan.com.au/watch/fbi"
+    web, fake, password, app = _setup_delta_app(tmp_path, monkeypatch, show_cfg={"service": "STAN", "title": "old"})
+    started, release = threading.Event(), threading.Event()
+    original = fake._catalogue.list_titles
+
+    async def list_titles(service, title_id, **kwargs):
+        if title_id == "old":
+            started.set()
+            await asyncio.to_thread(release.wait, 10)
+        return await original(service, title_id, **kwargs)
+
+    monkeypatch.setattr(fake._catalogue, "list_titles", list_titles)
+    path = "/api/series/349422/availability?service=STAN"
+    async with TestClient(TestServer(app)) as client:
+        await client.post("/api/login", json={"password": password}, headers={"X-DownStream": "1"})
+        pending = asyncio.create_task(client.get(path))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            config = web.read_config()
+            config["series"][349422]["title"] = corrected
+            web.write_config(config)
+            response = await asyncio.wait_for(client.get(path), timeout=5)
+            assert (await response.json())["services"][0]["url"] == corrected
+            assert not pending.done()
+        finally:
+            release.set()
+            await pending
+        cached = await client.get("/api/series/349422/availability?cached=1")
+        assert (await cached.json())["services"][0]["url"] == corrected
+
+
 def test_probe_service_records_probed_at_and_source_url_for_all_statuses():
     fixed_now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
     serie = {"tvdbId": 349422, "title": "FBI", "year": 2018}
@@ -1547,6 +1698,86 @@ def test_itunes_split_discovery_keeps_earlier_seasons_returned_last(season_count
         title_key_fn=_simple_title_key,
     )
     assert sorted(s for row in rows for s in row["seasons"]) == ["1", "2", "3"]
+
+
+@pytest.mark.parametrize(
+    ("saved_title", "original_seasons", "visible"),
+    [
+        ("Secret City: Under the Eagle", {1: 6}, True),
+        ("Secret City: Under the Eagle", {1: 6, 2: 6}, False),
+        ("Secret City", {1: 6}, False),  # a different listing chosen for the same title
+        ("Another Show: Under the Eagle", {1: 6}, False),
+    ],
+)
+def test_itunes_original_after_saving_only_the_later_listing(saved_title, original_seasons, visible):
+    first, second = "umc.cmc.first", "umc.cmc.second"
+    offers = [
+        {"title": "Secret City", "id": first, "catalog": "itunes", "year": 2016},
+        {"title": saved_title, "id": second, "catalog": "itunes", "year": 2019},
+        {"title": "Secret City Abroad", "id": "umc.cmc.other", "catalog": "itunes"},
+    ]
+    show = {"managed": True}
+    params = dict(
+        discover=True,
+        search_fn=lambda *_: offers,
+        list_titles_fn=lambda source: _episode_list({first: original_seasons, second: {2: 6}}[source["title"]]),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    service, series = [{"tag": "ATVP"}], {"title": "Secret City", "year": 2016, "seasonCount": 2}
+    initial = availability.probe_series_availability(service, series, show=show, **params)["services"]
+    if visible:
+        assert {row["url"] for row in initial} == {first, second}
+    show["sources"] = [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}]
+    view = availability.probe_series_availability(
+        service, series, show=show, cached_rows={"ATVP": initial}, force_tracks=True, **params
+    )
+    rows = {row["url"]: row for row in view["services"]}
+    assert set(rows) == ({first, second} if visible else {second})
+    assert rows[second]["configured"] and rows[second]["match"] == "confident"
+    if visible:
+        assert not rows[first]["configured"] and rows[first]["match"] == "needs_confirmation"
+        assert rows[first]["seasons"]["1"]["episodes"] == 6
+        assert rows[first]["eligibility"] == "needs_confirmation"
+        assert "1" not in view["winners"] and "1" not in view["configured_winners"]
+    assert [src["title"] for src in sources.selection_show(show, view["services"])["sources"]] == [second]
+
+
+def test_itunes_original_after_saving_only_the_later_listing_without_discovery():
+    first, second = "umc.cmc.first", "umc.cmc.second"
+    offers = [
+        {"title": "Secret City", "id": first, "catalog": "itunes", "year": 2016},
+        {"title": "Secret City: Under the Eagle", "id": second, "catalog": "itunes", "year": 2019},
+    ]
+    show = {
+        "managed": True,
+        "sources": [{"service": "ATVP", "title": second, "service_options": {"--catalog": "itunes"}}],
+    }
+    params = dict(
+        discover=False,
+        list_titles_fn=lambda source: _episode_list({first: {1: 6}, second: {2: 6}}[source["title"]]),
+        list_tracks_fn=lambda *_: [],
+        title_key_fn=_simple_title_key,
+    )
+    service, series = [{"tag": "ATVP"}], {"title": "Secret City", "year": 2016, "seasonCount": 2}
+    initial = availability.probe_series_availability(
+        service, series, show=show, search_fn=lambda *_: [offers[1]], **params
+    )["services"]
+
+    view = availability.probe_series_availability(
+        service,
+        series,
+        show=show,
+        cached_rows={"ATVP": initial},
+        force_tracks=True,
+        search_fn=lambda *_: offers,
+        **params,
+    )
+
+    rows = {row["url"]: row for row in view["services"]}
+    assert set(rows) == {first, second}
+    assert rows[first]["match"] == "needs_confirmation"
+    assert not rows[first]["configured"]
 
 
 def test_itunes_split_discovery_shares_failed_search_with_subscription():

@@ -24,12 +24,12 @@ from tests.downloader.core.test_rolling_merge_hls_ism import (
     ism_track,
     make_ctx,
 )
-from tests.downloader.core.test_rolling_merge_hls_ism import no_cancel as no_cancel  # noqa: F401
+from tests.downloader.core.test_rolling_merge_hls_ism import no_cancel as no_cancel
 from tests.downloader.core.test_rolling_merge_hls_ism import (
     no_decrypt,
 )
-from tests.downloader.core.test_rolling_merge_hls_ism import no_ffprobe as no_ffprobe  # noqa: F401
-from tests.downloader.core.test_rolling_merge_hls_ism import server as server  # noqa: F401
+from tests.downloader.core.test_rolling_merge_hls_ism import no_ffprobe as no_ffprobe
+from tests.downloader.core.test_rolling_merge_hls_ism import server as server
 from tests.downloader.core.test_rolling_merge_hls_ism import (
     widevine,
 )

@@ -81,7 +81,7 @@ def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> 
     session = Session()
     try:
         tracks = DASH.from_url(url=url, session=session).to_tracks(language="en")
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return f"{label:12} PARSE ERROR {type(e).__name__}: {e}"
     vids = list(tracks.videos)
     if not vids:
@@ -107,7 +107,7 @@ def run_one(label: str, url: str, which: str, workers: int, has_guard: bool) -> 
     err = ""
     try:
         DASH.download_track(track=track, ctx=ctx)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         err = f"  ERROR {type(e).__name__}: {e}"
     dt = time.time() - t0
     size = save_path.stat().st_size if save_path.exists() else 0

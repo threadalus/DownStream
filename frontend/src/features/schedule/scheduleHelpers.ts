@@ -1,3 +1,7 @@
+import { queryOptions } from '@tanstack/react-query';
+import type { HttpClient } from '../../api/index';
+import { queryKeys } from '../../query/keys';
+
 export type ScheduleViewMode = 'day' | 'week';
 export type ReleaseFilter = 'all' | 'tv' | 'movies' | 'changes';
 
@@ -44,6 +48,16 @@ export interface ScheduleDayBucket {
   readonly eps: CalendarEpisode[];
 }
 
+// One of each: making a formatter costs far more than using it.
+const shortDate = new Intl.DateTimeFormat('en-AU', { day: 'numeric', month: 'short' });
+const shortWeekday = new Intl.DateTimeFormat('en-AU', { weekday: 'short' });
+const longDate = new Intl.DateTimeFormat('en-AU', { weekday: 'long', day: 'numeric', month: 'short' });
+const clockTime = new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hour12: true });
+
+/** A day that can't be read says so, as Date's own formatting does, instead of throwing. */
+const formatDay = (format: Intl.DateTimeFormat, date: Date): string =>
+  Number.isFinite(date.getTime()) ? format.format(date) : 'Invalid Date';
+
 export const DATE_CHANGE_THRESHOLD_MS = 5 * 60 * 1000;
 
 const DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})/;
@@ -89,6 +103,20 @@ export function releaseCalendarPath(start: string, days: number): string {
   return `/api/calendar?start=${shiftLocalDayKey(start, -lookback)}&days=${String(days + lookback + earlyDays + 1)}`;
 }
 
+export function calendarWeekQueryOptions(http: HttpClient, start: string) {
+  return queryOptions<CalendarEpisode[]>({
+    queryKey: [...queryKeys.calendar, 'schedule', start],
+    queryFn: ({ signal }) => http.request<CalendarEpisode[]>(releaseCalendarPath(start, 7), { signal }),
+  });
+}
+
+export function scheduleQueryOptions(http: HttpClient) {
+  return queryOptions<SchedulePayload>({
+    queryKey: ['schedule'],
+    queryFn: ({ signal }) => http.request<SchedulePayload>('/api/schedule', { signal }),
+  });
+}
+
 export function epAtMs(ep: { release?: string | null; airDateUtc?: string | null }): number {
   return Date.parse(ep.release || ep.airDateUtc || '');
 }
@@ -114,10 +142,7 @@ export function isDateChanged(ep: Pick<CalendarEpisode, 'release' | 'airDateUtc'
 }
 
 export function shortDateLabel(dayKey: string): string {
-  return parseLocalDayKey(dayKey).toLocaleDateString('en-AU', {
-    day: 'numeric',
-    month: 'short',
-  });
+  return formatDay(shortDate, parseLocalDayKey(dayKey));
 }
 
 export function spanLabel(startKey: string): string {
@@ -125,7 +150,7 @@ export function spanLabel(startKey: string): string {
 }
 
 export function stripWeekday(dayKey: string): string {
-  return parseLocalDayKey(dayKey).toLocaleDateString('en-AU', { weekday: 'short' });
+  return formatDay(shortWeekday, parseLocalDayKey(dayKey));
 }
 
 export function stripDayNumber(dayKey: string): number {
@@ -143,23 +168,15 @@ export function dayHeading(dayKey: string, todayKey: string): string {
   if (diff === -1) {
     return `Yesterday · ${shortDateLabel(dayKey)}`;
   }
-  return parseLocalDayKey(dayKey).toLocaleDateString('en-AU', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'short',
-  });
+  return formatDay(longDate, parseLocalDayKey(dayKey));
 }
 
 export function formatReleaseTime(atMs: number): string {
   if (!Number.isFinite(atMs)) {
     return '';
   }
-  return new Date(atMs)
-    .toLocaleTimeString('en-AU', {
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true,
-    })
+  return clockTime
+    .format(atMs)
     .replace(/\u202f/g, ' ')
     .toLowerCase();
 }
@@ -169,9 +186,6 @@ export function movedFromLabel(ep: Pick<CalendarEpisode, 'release' | 'airDateUtc
     return null;
   }
   const airMs = Date.parse(ep.airDateUtc);
-  if (!Number.isFinite(airMs)) {
-    return null;
-  }
   return `Moved from ${shortDateLabel(localDayKey(airMs))} · ${formatReleaseTime(airMs)}`;
 }
 

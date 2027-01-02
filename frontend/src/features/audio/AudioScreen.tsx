@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import type { ConfigSettings, HttpClient, UiConfigPayload } from '../../api/index';
+import { toStr } from '../settings/types';
 import { useAppRuntime } from '../../app/index';
 import { useConfigUnit } from '../../query/index';
 import {
@@ -90,15 +91,6 @@ interface AudioFormValues {
   library_local_root: string;
 }
 
-function toStr(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (typeof value === 'number') {
-    return String(value);
-  }
-  return '';
-}
 
 function formFromSettings(settings: ConfigSettings): AudioFormValues {
   return {

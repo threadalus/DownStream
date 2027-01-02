@@ -14,9 +14,10 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from downstream.downloader.core.api.errors import EngineError
 from downstream.downloader.core.remote_protocol import APIErrorCode
-from downstream.web import sonarr
 from downstream.web.coordinator import JobCoordinator
-from tests.web.test_availability import _probe_call_count, _reload_web, _seed_fbi_fake_engine
+from tests.web.test_availability import _probe_call_count, _seed_fbi_fake_engine
+from tests.web.fake_sonarr import FakeSonarr
+from tests.web.web_helpers import _reload_web
 
 BUILT_IN = ""
 FBI = 349422
@@ -33,7 +34,7 @@ class World:
         self.now = datetime(2026, 6, 1, tzinfo=timezone.utc)
         self.tmp_path = tmp_path
         self.engines = {BUILT_IN: self.engine()}
-        library = sonarr.FakeSonarr(
+        library = FakeSonarr(
             series=[{"id": 1, "tvdbId": FBI, "title": "FBI", "year": 2018, "monitored": True}],
         )
         self.coord = JobCoordinator(

@@ -1,3 +1,4 @@
+import { closeNativeDialog, openNativeDialog } from '../features/library/libraryState';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import {
@@ -27,7 +28,7 @@ import {
   type IconName,
 } from '../ui/index';
 import { useAppRuntime, useAppState, useCounts, useSync } from './AppRuntimeContext';
-import { useNavigation } from './NavigationContext';
+import { useNavigation, useNavigationState } from './NavigationContext';
 
 interface InboxAction {
   kind?: string;
@@ -122,27 +123,6 @@ function asTypedInbox(raw: InboxPayload | undefined): TypedInboxPayload | null {
   };
 }
 
-function openDialog(dialog: HTMLDialogElement): void {
-  if (dialog.open) {
-    return;
-  }
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (!dialog.open) {
-    return;
-  }
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-}
 
 export function NotificationBell() {
   const router = useRouter();
@@ -150,18 +130,8 @@ export function NotificationBell() {
   const { svc } = useAppState();
   const { askCounts } = useCounts();
   const { state: syncState, triggerSync } = useSync();
-  const {
-    overlay,
-    closeBell,
-    setBellTab,
-    setBellSubview,
-    nextSyncLabel,
-    staleUpdateMessage,
-    updateBannerCollapsed,
-    dismissUpdateForLater,
-    reviewUpdate,
-    reloadApp,
-  } = useNavigation();
+  const { overlay, nextSyncLabel, staleUpdateMessage, updateBannerCollapsed } = useNavigationState();
+  const { closeBell, setBellTab, setBellSubview, dismissUpdateForLater, reviewUpdate, reloadApp } = useNavigation();
 
   const isOpen = overlay.kind === 'bell';
   const activeTab = isOpen ? overlay.tab : 'requests';
@@ -213,7 +183,7 @@ export function NotificationBell() {
     if (!dialog) {
       return;
     }
-    openDialog(dialog);
+    openNativeDialog(dialog);
     closeBtnRef.current?.focus({ preventScroll: true });
 
     const onCancel = (event: Event) => {
@@ -225,7 +195,7 @@ export function NotificationBell() {
       dialog.removeEventListener('cancel', onCancel);
       userPickedTabRef.current = false;
       unseatFrom(dialog);
-      closeDialog(dialog);
+      closeNativeDialog(dialog);
     };
   }, [isOpen, closeBell]);
 

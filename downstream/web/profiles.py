@@ -333,14 +333,15 @@ def _audio_choices(part: Row, req: Row, manual: bool) -> list[dict]:
     choices = []
 
     def selector(track: Row) -> tuple:
-        return tuple(track.get(k) for k in ("language", "codec", "channels", "atmos", "bitrate", "descriptive"))
+        get = track.get
+        return get("language"), get("codec"), get("channels"), get("atmos"), get("bitrate"), get("descriptive")
 
-    main_audio = [t for t in part.get("audio") or [] if not (t.get("data") or {}).get("audio_variant")]
+    main_audio = [(selector(t), t) for t in part.get("audio") or [] if not (t.get("data") or {}).get("audio_variant")]
     originals: dict[tuple, set] = {}
-    for track in main_audio:
-        originals.setdefault(selector(track), set()).add(track.get("is_original"))
-    for track in main_audio:
-        if len(originals[selector(track)]) > 1:
+    for key, track in main_audio:
+        originals.setdefault(key, set()).add(track.get("is_original"))
+    for key, track in main_audio:
+        if len(originals[key]) > 1:
             continue
         if not _allowed(track, codes) or not language_code(track.get("language")) or not _known_codec(track):
             continue
@@ -421,14 +422,18 @@ def _audio_options(parts: list[dict]) -> dict:
     return opts
 
 
-def _listed_audio(part: Row) -> list[Audio]:
-    """The part's audio in the downloader's order, each track with its place in the listing as its id.
+def _listed_audio(part: Row, codec: str) -> list[Audio]:
+    """The part's audio of this codec in the downloader's order, each track with its place in the listing as its id.
 
-    The languages asked for are left out: they order the languages, never the tracks within one.
+    The codec is asked for, so the downloader drops every other one first. The languages asked for are left out: they
+    order the languages, never the tracks within one.
     """
     tracks = Tracks()
+    wanted = enum_get(Audio.Codec, codec)
     for i, row in enumerate(part.get("audio") or []):
         try:
+            if enum_get(Audio.Codec, row.get("codec")) is not wanted:
+                continue
             track = deserialize_audio({**row, "id": str(i)})
             track.data.update(row.get("data") or {})
         except (TypeError, ValueError):
@@ -460,7 +465,7 @@ def _kept_audio(listed: list[Audio], opts: Row, described: bool) -> list[Audio]:
 
 def _audio_check(parts: Sequence[Row], described: bool) -> Callable[[list[dict]], bool]:
     """A test of whether the download keeps exactly the audio chosen for every part."""
-    listed = [_listed_audio(p) for p in parts]
+    listed: dict[str, list[list[Audio]]] = {}
     kept: dict[str, list[tuple[set, set]]] = {}
 
     def downloads(chosen: list[dict]) -> bool:
@@ -469,7 +474,10 @@ def _audio_check(parts: Sequence[Row], described: bool) -> Callable[[list[dict]]
         key = repr({**opts, "a_lang": sorted(opts["a_lang"])})
         if key not in kept:
             kept[key] = []
-            for part, tracks in zip(parts, listed):
+            codec = chosen[0]["audio"]["codec"]
+            if codec not in listed:
+                listed[codec] = [_listed_audio(p, codec) for p in parts]
+            for part, tracks in zip(parts, listed[codec]):
                 rows = [
                     (t, tuple(compact(part["audio"][int(t.id)]).items())) for t in _kept_audio(tracks, opts, described)
                 ]

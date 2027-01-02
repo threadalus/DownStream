@@ -200,12 +200,6 @@ def test_skip_missing_still_fails_a_run_that_skips_every_title(
     assert run(monkeypatch, caplog, {1: {}}, require_audio=["ko"], skip_missing=True) == 1
 
 
-JA_EN = {"orig": "ja", "audio": ["ja", "en"]}
-FR = {"orig": "ja", "audio": ["fr"]}
-EVERY = {"orig": "ja", "audio": ["ja", "ko", "en"]}
-ORIG_KO_EN = ["orig", "ko", "en"]
-
-
 def test_a_partly_skipped_run_completes_and_lists_the_skips(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

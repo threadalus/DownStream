@@ -238,6 +238,30 @@ class Selector:
         else:
             self.selected_indices = set(range(len(self.options)))
 
+    @staticmethod
+    def _character_action(char: str) -> str | None:
+        if char in ("\r", "\n"):
+            return "ENTER"
+        if char == " ":
+            return "SPACE"
+        if char in ("q", "Q"):
+            return "QUIT"
+        if char in ("a", "A"):
+            return "ALL"
+        if char == "e":
+            return "EXPAND"
+        if char == "E":
+            return "EXPAND_ALL"
+        if char in ("w", "W", "k", "K"):
+            return "UP"
+        if char in ("s", "S", "j", "J"):
+            return "DOWN"
+        if char in ("h", "H"):
+            return "LEFT"
+        if char in ("d", "D", "l", "L"):
+            return "RIGHT"
+        return None
+
     def get_input_windows(self) -> str | None:
         """
         Captures and parses keyboard input on Windows systems using msvcrt.
@@ -271,27 +295,7 @@ class Selector:
         except Exception:
             return None
 
-        if char in ("\r", "\n"):
-            return "ENTER"
-        if char == " ":
-            return "SPACE"
-        if char in ("q", "Q"):
-            return "QUIT"
-        if char in ("a", "A"):
-            return "ALL"
-        if char == "e":
-            return "EXPAND"
-        if char == "E":
-            return "EXPAND_ALL"
-        if char in ("w", "W", "k", "K"):
-            return "UP"
-        if char in ("s", "S", "j", "J"):
-            return "DOWN"
-        if char in ("h", "H"):
-            return "LEFT"
-        if char in ("d", "D", "l", "L"):
-            return "RIGHT"
-        return None
+        return self._character_action(char)
 
     def get_input_unix(self) -> str | None:
         """
@@ -329,27 +333,7 @@ class Selector:
             except Exception:
                 return "CANCEL"
 
-        if char in ("\r", "\n"):
-            return "ENTER"
-        if char == " ":
-            return "SPACE"
-        if char in ("q", "Q"):
-            return "QUIT"
-        if char in ("a", "A"):
-            return "ALL"
-        if char == "e":
-            return "EXPAND"
-        if char == "E":
-            return "EXPAND_ALL"
-        if char in ("w", "W", "k", "K"):
-            return "UP"
-        if char in ("s", "S", "j", "J"):
-            return "DOWN"
-        if char in ("h", "H"):
-            return "LEFT"
-        if char in ("d", "D", "l", "L"):
-            return "RIGHT"
-        return None
+        return self._character_action(char)
 
     def run(self) -> list[int]:
         """

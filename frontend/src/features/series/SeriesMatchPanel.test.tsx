@@ -8,19 +8,22 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HttpError } from '../../api/index';
 import {
   AppRuntimeProvider,
   NavigationProvider,
   createAppRuntime,
   useNavigation,
+  useNavigationState,
   type AppRuntime,
   type GlobalSearchReturnState,
   type NavigationContextValue,
+  type NavigationState,
 } from '../../app/index';
 import { queryKeys, type StatePayload } from '../../query/index';
 import {
+  SeasonPills,
   ServiceOfferList,
   buildServiceOfferItems,
   buildSignInHref,
@@ -749,10 +752,11 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
   it('forgets earlier series searches when the session resets in place', async () => {
     const runtime = makeRuntime(makeState());
     const key = '/series/900001';
-    let navigation: NavigationContextValue | undefined;
+    let navigation: (NavigationContextValue & Pick<NavigationState, 'overlay'>) | undefined;
     function SeriesPage() {
-      const current = useNavigation();
-      useEffect(() => { navigation = current; }, [current]);
+      const actions = useNavigation();
+      const { overlay } = useNavigationState();
+      useEffect(() => { navigation = { ...actions, overlay }; }, [actions, overlay]);
       return null;
     }
     await mountInRouter(runtime, key, () => <SeriesPage />);
@@ -914,6 +918,32 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
     });
     return { runtime, request, upgrades };
   }
+
+  it('retries incomplete episodes immediately only when a state refresh finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    let reads = 0;
+    const { runtime } = seriesFixture((url) => {
+      if (url !== '/api/series/12/episodes') return;
+      reads += 1;
+      return null;
+    });
+    await mountInRouter(runtime, '/series/900001', () => <SeriesDetailScreen tvdb="900001" />);
+    await flushQuery();
+    expect(reads).toBe(1);
+
+    let finish!: () => void;
+    const refresh = runtime.queryClient.query({
+      queryKey: queryKeys.state,
+      queryFn: () => new Promise((resolve) => { finish = () => { resolve(makeState()); }; }),
+    });
+    await flushQuery();
+    expect(reads).toBe(1);
+    finish();
+    await refresh;
+    await flushQuery();
+    expect(reads).toBe(2);
+  });
 
   it('reloads episodes, upgrades and health only when a run of this series ends', async () => {
     const state = makeState({ health: { '900001': { failing: 3 } } });
@@ -1199,6 +1229,42 @@ describe('MovieDetailScreen, SeriesOverviewView, and EpisodeDetailView (details2
 });
 
 describe('Available Services', () => {
+  it.each([false, true])('shows the ranked season sample and score (configured source: %s)', (configured) => {
+    const cached: AvailabilityResponse = {
+      winners: { 1: { service: 'BBBB' } },
+      configured_winners: configured ? { 1: { service: 'AAAA' } } : {},
+      services: [
+        { service: 'AAAA', status: 'found', seasons: { 1: { quality: { video: '1080p HDR10', estimate: { score: 10 } } } } },
+        { service: 'BBBB', status: 'found', seasons: { 1: { quality: { video: '1080p HDR10+', estimate: { score: 25 } } } } },
+      ],
+    };
+    const listing = seriesAvailability(
+      configured ? { service: 'AAAA', title: 'saved' } : {},
+      [],
+      configured ? { qualities: { 1: { service: 'AAAA', video: '1080p HDR10' } } } : null,
+      cached,
+    );
+    mount(<SeasonPills season={listing.seasons.get(1)} />);
+    const badge = appEl.querySelector('.season-quality');
+    expect(badge?.getAttribute('aria-label')).toBe('Season sample from BBBB');
+    expect(badge?.textContent).toContain('25 points');
+    expect(badge?.textContent).toContain('HDR10+');
+  });
+
+  it('shows the best remaining season sample when the cached winner is missing', () => {
+    const listing = seriesAvailability({}, [], null, {
+      winners: { 1: { service: 'GONE' } },
+      services: [
+        { service: 'AAAA', status: 'found', seasons: { 1: { quality: { video: '720p' } } } },
+        { service: 'BBBB', status: 'found', seasons: { 1: { quality: { video: '1080p' } } } },
+      ],
+    });
+    mount(<SeasonPills season={listing.seasons.get(1)} />);
+    const badge = appEl.querySelector('.season-quality');
+    expect(badge?.getAttribute('aria-label')).toBe('Season sample from BBBB');
+    expect(badge?.textContent).toBe('1080p');
+  });
+
   function servicesView(config: SeriesConfigEntry, availability: AvailabilityResponse | null) {
     const state = makeState();
     const runtime = makeRuntime(state);

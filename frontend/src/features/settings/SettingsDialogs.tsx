@@ -348,7 +348,6 @@ export function WorkerSheet({ open, ...rest }: WorkerSheetProps) {
   return <WorkerSheetContent {...rest} />;
 }
 
-
 export interface InstantUpdatesSheetProps {
   open: boolean;
   onClose: () => void;
@@ -397,7 +396,6 @@ export function InstantUpdatesSheet({ open, ...rest }: InstantUpdatesSheetProps)
   }
   return <InstantUpdatesSheetContent {...rest} />;
 }
-
 
 export interface ChangePasswordSheetProps {
   open: boolean;
@@ -462,7 +460,6 @@ export function ChangePasswordSheet({ open, ...rest }: ChangePasswordSheetProps)
   }
   return <ChangePasswordSheetContent {...rest} />;
 }
-
 
 export interface NewApiKeySheetProps {
   open: boolean;
@@ -561,7 +558,6 @@ export function NewApiKeySheet({ open, ...rest }: NewApiKeySheetProps) {
   return <NewApiKeySheetContent {...rest} />;
 }
 
-
 export interface DownloadBackupSheetProps {
   open: boolean;
   onClose: () => void;
@@ -637,7 +633,6 @@ export function DownloadBackupSheet({ open, ...rest }: DownloadBackupSheetProps)
   }
   return <DownloadBackupSheetContent {...rest} />;
 }
-
 
 export interface RestoreBackupSheetProps {
   open: boolean;
@@ -817,7 +812,6 @@ export function RestoreBackupSheet({ open, ...rest }: RestoreBackupSheetProps) {
   }
   return <RestoreBackupSheetContent {...rest} />;
 }
-
 
 export interface ChangelogRelease {
   version: string;

@@ -6,6 +6,112 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.23] - 2027-01-02
+
+### Fixed
+
+- Fixed the downloader picking the wrong key ID when an MP4 held an old copy of its encryption details in padding. (#1164)
+
+## [2.6.22] - 2027-01-02
+
+### Changed
+
+- Made scrolling Movies and TV Shows smoother in large libraries. (#1161)
+- Made going back to a place far down Movies or TV Shows much faster. (#1161)
+- Opened Quality and Catch-Up faster. (#1161)
+- Kept the app responsive while downloads report progress and while typing in search. (#1161)
+
+## [2.6.21] - 2027-01-02
+
+### Changed
+
+- Catch Up, the Schedule, Upgrades, Stats, Movies and Activity load faster, most of all with a large library or a long history. (#1160)
+- Keeping several tabs open no longer multiplies the work the server does for live downloads. (#1160)
+- DownStream no longer rewrites the whole Sonarr calendar to disk when nothing in it changed. (#1160)
+
+## [2.6.20] - 2027-01-02
+
+### Changed
+
+- Sped up fragmented MP4 and HLS downloads by parsing `tenc`/PIFF KIDs in memory, buffering multi-part writes, streaming CBCS and HLS AES/SAMPLE-AES decryption in parallel, running rolling merges off the download loop, and parallelizing multi-span HLS remuxes. (#1159)
+- Reduced CPU and disk overhead during segment validation, gzip checks, non-resumable segment setup, and processing-slot locking. (#1159)
+
+### Fixed
+
+- Enabled mid-download segment hedging in fixed-worker mode so stalled segments are hedged and cancelled instead of waiting out the full read timeout. (#1159)
+- Added `-seekable 0` to `ffprobe` calls in video bitstream-filter detection and hybrid active-area detection so large fragmented MP4 files are not scanned end to end. (#1159)
+
+## [2.6.19] - 2027-01-02
+
+### Fixed
+
+- Catch Up downloads were lost if you left the page right after pressing Queue. They now carry on in the background. (#1158)
+
+## [2.6.18] - 2026-12-30
+
+### Fixed
+
+- Fixed listing checks through the API for shows whose service was saved only in the list of sources. (#1120)
+
+## [2.6.17] - 2026-12-28
+
+### Fixed
+
+- Kept the search text and episode badges when retrying incomplete results in Search everything. (#1098)
+- Avoided duplicate service checks when saving a match. (#1098)
+- Used saved sources for episode checks and showed the ranked service’s quality in Season Plan. (#1098)
+- Kept invalid series entries from interrupting upgrade and language scans. (#1098)
+
+## [2.6.16] - 2026-12-28
+
+### Fixed
+
+- Kept upcoming episodes out of Download missing while release times loaded after a restart. (#1097)
+- Fixed episode release times when two libraries used different time zones. (#1097)
+
+## [2.6.15] - 2026-12-28
+
+### Fixed
+
+- Fixed an issue where reopening an error in Downloads could show an outdated log. (#1112)
+
+## [2.6.14] - 2026-12-28
+
+### Fixed
+
+- Protected original files when a later download used Keep both after an interrupted replacement. (#1099)
+- Kept Activity records needed for recovery and removed duplicate interrupted entries after a download resumed. (#1099)
+
+## [2.6.13] - 2026-12-28
+
+### Security
+
+- Prevented requests and sign-ins from restoring cached identity files after an API key was revoked. (#1100)
+
+### Fixed
+
+- Rejected non-ASCII API keys without returning a server error. (#1100)
+- Retried downloads while the server was draining and respected other explicit error codes. (#1100)
+- Made sign-in network errors name the service and explain how to retry. (#1100)
+- Fixed playback of Binge movies saved with an older catalogue ID. (#1100)
+- Restored earlier iTunes seasons for confirmation when only a later season was saved. (#1100)
+
+## [2.6.12] - 2026-12-28
+
+### Changed
+
+- None (#1102)
+- ELI5: The tests still check the same downloader behavior with less repeated setup. (#1102)
+- None (#1103)
+- ELI5: The tests are shorter and clearer while checking the same behavior. (#1103)
+- None (#1101)
+- ELI5: The tests cover the same service behavior with less repeated code. (#1101)
+
+### Fixed
+
+- Interrupted service clones no longer leave stale staging folders behind. (#1096)
+- ELI5: If a clone is interrupted, DownStream cleans up the leftover temporary folder without touching a real checkout. (#1096)
+
 ## [2.6.11] - 2026-12-28
 
 ### Fixed

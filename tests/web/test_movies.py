@@ -17,6 +17,7 @@ import yaml
 from downstream.downloader.core.engine import EngineConfig, EngineError, FakeEngine, JobStarted, TrackList
 from downstream.downloader.core.remote_protocol import APIErrorCode
 from downstream.web import jobs
+from tests.web.fake_sonarr import FakeSonarr
 
 URL = "http://radarr:7878"
 KEY = "radarr-key-for-the-unit-tests-0001"
@@ -510,6 +511,49 @@ def test_movie_ladder_outranks_picture_and_priority_while_unset_ladder_puts_pict
     set_config(sync, quality_ladders=[hd_first], settings={"service_priority": ["BB", "AA"]})
     on_services(fake, {"AA": [video(2160, "SDR", 2000)], "BB": [video(1080, "DV", 25000)]})
     assert [m.service for m in movies.search_movie(603, sync.COORDINATOR, movie=MATRIX).matches] == ["AA", "BB"]
+
+
+def test_a_library_reads_its_jobs_once_and_works_out_each_ladder_once(env, monkeypatch):
+    sync, movies, _, fake, _ = env
+    own = {**LADDER, "name": "Own"}
+    set_config(
+        sync,
+        quality_ladders=[LADDER, own],
+        settings={"movie_quality_ladder": LADDER["name"]},
+        movies={604: {"ladder": "Own"}, 605: {"ladder": "off"}},
+    )
+    on_services(fake, {"AA": [video(1080, "SDR", 12000)]})
+    library = [{**MATRIX, "id": n, "tmdbId": n, "hasFile": False} for n in range(603, 633)]
+    for movie in library:
+        movies.search_movie(movie["tmdbId"], sync.COORDINATOR, movie=movie)
+    store = sync.COORDINATOR.job_store()
+    loads, stamped = [], []
+    load, fingerprint = store.load, movies.ladder_fingerprint
+    monkeypatch.setattr(store, "load", lambda: loads.append(1) or load())
+    monkeypatch.setattr(
+        movies,
+        "ladder_fingerprint",
+        lambda ladder, config: stamped.append(ladder and ladder["name"]) or fingerprint(ladder, config),
+    )
+    listed = movies.listing(URL, KEY, sync.COORDINATOR, library=library)
+    assert [row["search"]["ladder_name"] for row in listed] == [LADDER["name"], "Own", "", *[LADDER["name"]] * 27]
+    assert (len(loads), sorted(stamped, key=str)) == (1, sorted([LADDER["name"], "Own", None], key=str))
+
+
+def test_a_waiting_movie_is_found_by_name_where_downloads_cannot_be_listed(env, monkeypatch):
+    sync, movies, downloads, *_ = env
+    waiting_file(downloads)
+    library = [{**MATRIX, "hasFile": False}, {**THING, "hasFile": False}]
+
+    def refuse(_path):
+        raise PermissionError("no listing")
+
+    monkeypatch.setattr(movies.os, "scandir", refuse)
+    listed = movies.listing(URL, KEY, sync.COORDINATOR, library=library)
+    assert {row["tmdbId"]: (row["waiting"], row["status"]) for row in listed} == {
+        603: (True, "downloading"),
+        THING["tmdbId"]: (False, "missing"),
+    }
 
 
 def test_unset_ladder_priority_change_invalidates_pre_change_cached_report(env):
@@ -1266,7 +1310,7 @@ def test_radarr_down_stops_the_movie_sync_told_once_without_the_key(env):
 
 
 @responses.activate
-def test_without_radarr_nothing_is_asked_and_the_movies_survive_a_save_of_the_page(env, monkeypatch, tmp_path):
+def test_without_radarr_nothing_is_asked_and_the_movies_survive_a_save_of_the_page(env, monkeypatch):
     sync, movies, _, fake, _ = env
     monkeypatch.setitem(sync.SETTINGS, "radarr_url", "")
     assert movies.sync_movies() == 0
@@ -1373,7 +1417,7 @@ def test_the_page_lists_each_movie_where_it_stands_without_its_options(env, monk
         ]
     )
     movies.change_state(sync.COORDINATOR, 606, failed={"why": f"Radarr said {KEY}", "at": 1})
-    monkeypatch.setattr(movies, "active_movies", lambda coord: {605})
+    monkeypatch.setattr(movies, "active_movies", lambda coord, records: {605})
     listed = {m["tmdbId"]: m for m in movies.listing(URL, KEY, sync.COORDINATOR, allow_live=True)}
     assert {t: (m["status"], m["why"]) for t, m in listed.items()} == {
         603: ("imported", ""),
@@ -2292,8 +2336,6 @@ def test_search_route_rejects_signed_in_post_without_csrf_header_before_searchin
 
 
 def test_download_preflight_falls_back_when_adapter_rejects_range_filters(env):
-    from downstream.downloader.core.engine.types import TrackList
-
     sync, movies, downloads, fake, _ = env
     set_config(sync, quality_ladders=[LADDER], settings={"quality_ladder": "4K first"})
     on_services(fake, {"AA": [video(2160, "DV", 24000)]})
@@ -3537,7 +3579,7 @@ def test_upgrades_payload_includes_skipped_movies_and_series_in_not_checked(page
     radarr_list([matrix_on_disk(), THING])
     s1 = {"id": 1, "tvdbId": 900001, "title": "Harbor Lights", "images": []}
     s2 = {"id": 2, "tvdbId": 900002, "title": "Unmanaged", "images": []}
-    fake_sonarr = web.sonarr.FakeSonarr(series=[s1, s2])
+    fake_sonarr = FakeSonarr(series=[s1, s2])
     sync.set_sonarr(fake_sonarr)
 
     async def steps(web, browser, _script):
@@ -3913,7 +3955,7 @@ def test_movie_profile_metadata_reaches_the_worker_without_becoming_a_download_f
     request = movies.movie_request({}, MATRIX, "AA", "AA-603", sync.read_file(), downloads, fake.sync())
     flags = request.runtime_options()["options"]
     assert flags["--a-lang"] == ["fr-CA"]
-    assert set(flags) <= {options.flag_of(name) for name, *_ in options.DL_OPTIONS}
+    assert set(flags) <= {spec["flag"] for spec in options.dl_specs()}
 
     fake.on_call("jobs.get", lambda *a, **kw: {"status": "failed", "error_message": "stopped"})
     movies.dispatch(request, sync.COORDINATOR)
@@ -4205,7 +4247,6 @@ def test_the_upgrade_check_searches_again_for_a_file_changed_without_a_profile(p
 
 @pytest.mark.parametrize("code_name", ["NOT_ENTITLED", "GEOFENCE"])
 def test_recheck_treats_not_entitled_and_geofence_as_completed_non_fit(env, monkeypatch, code_name):
-    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
     from downstream.web import recheck
 
     sync, movies, _, fake, _ = env
@@ -4244,7 +4285,6 @@ def test_recheck_treats_not_entitled_and_geofence_as_completed_non_fit(env, monk
 
 
 def test_recheck_retains_legacy_failed_match_without_probe_failed_key(env, monkeypatch):
-    from downstream.downloader.core.api.errors import APIErrorCode, EngineError
     from downstream.web import recheck
 
     sync, movies, _, fake, _ = env

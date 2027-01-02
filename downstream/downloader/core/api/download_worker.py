@@ -168,7 +168,7 @@ def main(argv: list[str]) -> int:
             skipped_titles=list(outcome_progress.skipped_titles),
         )
 
-    except Exception as exc:  # noqa: BLE001 - capture for parent process
+    except Exception as exc:
         from downstream.downloader.core.api.errors import categorize_exception
 
         exit_code = 1
@@ -199,7 +199,7 @@ def main(argv: list[str]) -> int:
         try:
             if result is not None and not process_exit.stopping():
                 write_result(result_path, result)
-        except Exception as exc:  # noqa: BLE001 - last resort logging
+        except Exception as exc:
             log.error(f"Failed to write worker result file: {exc}")
 
     return exit_code

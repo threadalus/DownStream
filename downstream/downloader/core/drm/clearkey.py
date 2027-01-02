@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 
 from Cryptodome.Cipher import AES
 from Cryptodome.Util.Padding import unpad
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from m3u8.model import Key
 from requests import Session
 
@@ -70,17 +71,14 @@ class ClearKey:
             log.warning("ClearKey: manifest signaled AES-128 encryption but %s; passing segment through.", reason)
             self._warned_clear = True
 
-    def decrypt(self, path: Path) -> None:
-        """Decrypt a Track with AES-128 ClearKey (HLS) DRM.
+    def decrypt_bytes(self, data: bytes, iv: bytes | None = None, *, name: str = "") -> bytes:
+        """Decrypt one AES-128 ClearKey segment payload in memory, returning the clear bytes.
 
+        Returns ``data`` unchanged when empty, clear MPEG-TS, or not a multiple of the AES block size.
         A segment that fails the PKCS7 unpad is kept as decrypted: some streams are block aligned with no padding.
         """
-        if not path or not path.exists():
-            raise ValueError("Tried to decrypt a file that does not exist.")
-
-        data = path.read_bytes()
         if not data:
-            return
+            return data
 
         # Mislabeled-clear guard: plaintext MPEG-TS the manifest wrongly tags AES-128. Require the
         # 0x47 sync byte at 4 consecutive packet boundaries plus an exact packet-count length, so
@@ -91,30 +89,46 @@ class ClearKey:
             and all(data[i * TS_PACKET_SIZE] == SYNC_BYTE for i in range(TS_SYNC_CHECKS))
         ):
             self.warn_clear("the segment is clear MPEG-TS")
-            return
+            return data
 
         # Valid AES-128-CBC ciphertext is always a 16-byte multiple; anything else is not
         # ciphertext (truncated/clear/SAMPLE-AES). Decrypting would raise, so pass it through.
         if len(data) % AES.block_size != 0:
             self.warn_clear(f"the segment length ({len(data)} bytes) is not a multiple of {AES.block_size}")
-            return
+            return data
 
         log_event(
             "drm_decrypt",
             level="DEBUG",
-            message=f"Decrypting {path.name} with AES-CBC",
+            message=f"Decrypting {name} with AES-CBC",
             drm_type="ClearKey",
-            file=path.name,
+            file=name,
         )
 
-        decrypted = AES.new(self.key, AES.MODE_CBC, self.iv).decrypt(data)
+        decryptor = Cipher(algorithms.AES(self.key), modes.CBC(self.iv if iv is None else iv)).decryptor()
+        decrypted = decryptor.update(data) + decryptor.finalize()
 
         try:
             decrypted = unpad(decrypted, AES.block_size)
         except ValueError:
             if not self._warned_unpad:
-                log.warning("ClearKey: PKCS7 unpad failed for %s, the key may be wrong.", path.name)
+                log.warning("ClearKey: PKCS7 unpad failed for %s, the key may be wrong.", name)
                 self._warned_unpad = True
+
+        return decrypted
+
+    def decrypt(self, path: Path) -> None:
+        """Decrypt a Track with AES-128 ClearKey (HLS) DRM.
+
+        A segment that fails the PKCS7 unpad is kept as decrypted: some streams are block aligned with no padding.
+        """
+        if not path or not path.exists():
+            raise ValueError("Tried to decrypt a file that does not exist.")
+
+        data = path.read_bytes()
+        decrypted = self.decrypt_bytes(data, name=path.name)
+        if decrypted is data:
+            return
 
         decrypted_path = path.with_suffix(f".decrypted{path.suffix}")
         try:

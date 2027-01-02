@@ -5,7 +5,6 @@ import os
 import shutil
 import re
 import subprocess
-import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,10 +48,6 @@ SERVICES = [
 ]
 
 
-def write_authentication_setups(sync, sessions):
-    sync._write_authentication_checkpoint(sessions, sync._read_authentication_cleanups())
-
-
 def load(tmp_path, monkeypatch, *, verified=()):
     (tmp_path / "config.yaml").write_text(
         "defaults: {--quality: '1080', --noatmos: true}\n"
@@ -88,18 +83,6 @@ def load(tmp_path, monkeypatch, *, verified=()):
     return module
 
 
-def nested_pytest(test, env):
-    """Run one test in a pytest of its own, which must not write to the outer run's --basetemp or --junitxml (#802)."""
-    env = {name: value for name, value in env.items() if name != "PYTEST_ADDOPTS"}
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-
-
 def test_the_app_reads_no_setting_from_the_shell(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_DATA", str(tmp_path))
     import downstream.web.sync
@@ -114,9 +97,6 @@ def test_the_app_reads_no_setting_from_the_shell(tmp_path, monkeypatch):
 def test_a_downloader_config_dir_a_test_sets_still_counts(tmp_path, monkeypatch):
     monkeypatch.setenv("DOWNSTREAM_CONFIG_DIR", str(tmp_path / "cfg"))
     assert Config().directories.user_configs == tmp_path / "cfg"
-
-
-INSTALL_SONARR = "http://sonarr-of-this-machine.invalid"
 
 
 def episode(tvdb, season, number, title="Show", aired=None):
@@ -487,6 +467,45 @@ def test_automatic_sync_takes_new_episodes_only(tmp_path, monkeypatch):
     calls.clear()
     assert sync.main([101]) == 0  # picked by hand: taken, however old
     assert wanted(calls) == ["S01E01"]
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, "2026-06-02T22:00:00+10:00"),
+        ({"release_gap": 45}, "2026-06-02T22:45:00+10:00"),
+        (
+            {
+                "release_zone": "UTC",
+                "broadcast": {"start": "2026-06-02", "time": "03:00", "per_evening": 2, "gap": 45},
+            },
+            "2026-06-02T08:45:00+10:00",
+        ),
+    ],
+)
+def test_release_slot_uses_the_explicit_coordinator_for_the_whole_plan(tmp_path, monkeypatch, settings, expected):
+    from zoneinfo import ZoneInfo
+
+    from tests.web.fake_sonarr import FakeSonarr
+
+    sync = load(tmp_path, monkeypatch)
+    utc = sync.JobCoordinator(data_dir=tmp_path / "utc", timezone_provider=lambda: ZoneInfo("UTC"))
+    episodes = [
+        {"id": n, "seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": "2026-06-02T10:00:00Z"}
+        for n in (1, 2)
+    ]
+    melbourne = sync.JobCoordinator(
+        data_dir=tmp_path / "melbourne",
+        timezone_provider=lambda: ZoneInfo("Australia/Melbourne"),
+        sonarr=FakeSonarr(episodes=episodes),
+    )
+    show = {"release_time": "22:00", **settings}
+    with sync.on_coordinator(utc):
+        explicit = sync.release_slot(show, episodes[1], coordinator=melbourne)
+        with sync.on_coordinator(melbourne):
+            bound = sync.release_slot(show, episodes[1])
+    assert bound.isoformat() == expected
+    assert explicit.isoformat() == expected
 
 
 def test_release_slot(tmp_path, monkeypatch):
@@ -1279,6 +1298,21 @@ def test_a_draining_remote_server_is_not_a_login_failure(cause):
     assert not login_failure(cause)
 
 
+@pytest.mark.parametrize("marker", ["SERVER_DRAINING", "[SERVER_DRAINING]"])
+def test_drain_text_cannot_override_an_authentication_failure(tmp_path, monkeypatch, marker):
+    sync = load(tmp_path, monkeypatch)
+    cause = f"Authentication failed during {marker}"
+    assert sync.login_failure(cause, "AUTH_FAILED")
+    assert not sync.server_draining("SERVER_DRAINING")
+
+    def refused(*args):
+        raise sync.JobFailed(cause, error_code="AUTH_FAILED")
+
+    monkeypatch.setattr(sync, "run_job", refused)
+    with pytest.raises(sync.JobFailed):
+        sync.retrying({}, None, lambda _: pytest.fail("Authentication should go straight to the fallback profile"))
+
+
 def test_a_run_keeps_every_track_it_saw_and_its_parts(tmp_path, monkeypatch):
     sync = load(tmp_path, monkeypatch)
     ep, show = episode(111, 2, 5), {"service": "RTLP"}
@@ -1451,7 +1485,6 @@ def test_a_download_with_its_own_proxy_uses_it_queued_episodes_too_and_leaves_th
 
 def test_the_next_download_starts_while_the_one_before_is_imported(tmp_path, monkeypatch):
     import threading, time
-    from pathlib import Path
 
     sync = load(tmp_path, monkeypatch)
     events, importing, go_on = [], threading.Event(), threading.Event()
@@ -1698,8 +1731,6 @@ def test_a_paused_job_ends_its_download_then_waits(tmp_path, monkeypatch):
 
 
 def test_a_job_paused_during_its_last_episode_ends(tmp_path, monkeypatch):
-    import threading
-
     sync = load(tmp_path, monkeypatch)
     started = []
 
@@ -2104,6 +2135,10 @@ def test_a_login_failure_points_to_the_cookies(tmp_path, monkeypatch):
     ("make_error", "expected_cause"),
     [
         (
+            lambda sync: sync.JobFailed("Restarting the server", error_code="SERVER_DRAINING"),
+            "Restarting the server",
+        ),
+        (
             lambda sync: sync.JobFailed(
                 "Server error [SERVER_DRAINING]: This server restarts for an update and starts no new sessions or downloads",
                 "failed",
@@ -2369,7 +2404,6 @@ def test_leftovers_are_listed_and_the_old_ones_cleaned(tmp_path, monkeypatch):
 
 
 def test_the_sync_waits_for_the_release_time():
-    from datetime import datetime, timezone
     from downstream.web import sync
 
     show = {
@@ -2473,8 +2507,6 @@ def test_a_click_on_an_episode_waiting_in_downloads_says_why_nothing_happens(tmp
 
     # a link named like the episode's folder (another writer of the shared folder): not a download that waits, nor
     # one downloaded through; the link alone goes, never what it points to (#117)
-    import shutil
-
     shutil.rmtree(tmp_path / "downloader-111-S02E05", ignore_errors=True)
     (tmp_path / "elsewhere").mkdir()
     (tmp_path / "elsewhere" / "Film.mkv").write_bytes(b"keep me")
@@ -2900,6 +2932,7 @@ def test_authentication_setup_uses_a_configured_programme_url_when_the_series_ha
                     "programmes": True,
                     "title": "",
                     "programme_map": {"S01E01": programme_url},
+                    "options": {"--profile": "programme-viewer"},
                 }
             }
         },
@@ -2917,7 +2950,7 @@ def test_authentication_setup_uses_a_configured_programme_url_when_the_series_ha
 
     sync.start_authentication_setup("RTLP")
 
-    assert calls == [("RTLP", None, True, {})]
+    assert calls == [("RTLP", None, True, {"profile": "programme-viewer"})]
 
 
 def test_authentication_setup_without_a_series_uses_the_services_defaults(tmp_path, monkeypatch):
@@ -3481,7 +3514,10 @@ def test_authentication_setup_retries_terminal_cleanup_before_recording_success(
         "2026-11-14T01:00:00+00:00",
         authentication={"state": "authenticated", "method": "pairing"},
     )
-    write_authentication_setups(sync, {"RTLP": {"service": "RTLP", "backend": "", "session_id": "session-two"}})
+    sync._write_authentication_checkpoint(
+        {"RTLP": {"service": "RTLP", "backend": "", "session_id": "session-two"}},
+        sync._read_authentication_cleanups(),
+    )
     missing = EngineError(APIErrorCode.SESSION_NOT_FOUND, "gone", http_status=404)
     fake.on_call("auth.get_prompt", lambda session_id, **kw: (_ for _ in ()).throw(missing))
     assert sync.authentication_setups() == [
@@ -4494,9 +4530,6 @@ def test_a_missed_job_status_waits_instead_of_downloading_twice(tmp_path, monkey
     )  # the same job, followed to its end
 
 
-SERVE = "http://serve:8786"
-
-
 _RECORDED_JOB_CALLS: list[tuple[str, str]] = []
 
 
@@ -4786,7 +4819,6 @@ def test_a_service_with_no_cdm_at_all_is_refused_but_no_drm_and_the_default_pass
         ({"default": "phone_l3"}, False),
         ({"NF": "phone_l3"}, False),
         ({"DSNP": "none", "NF": "x"}, False),
-        ({"NF": "phone_l3"}, False),
         ({"CBC": "phone_l3"}, True),
         ({}, False),
     ):
@@ -4802,7 +4834,6 @@ def test_a_service_with_no_cdm_at_all_is_refused_but_no_drm_and_the_default_pass
 
 
 def test_an_episode_its_number_misses_is_found_by_its_title(tmp_path, monkeypatch):
-    from pathlib import Path
 
     sync = load(tmp_path, monkeypatch)
     asked, listed, imported = [], [], []
@@ -5211,7 +5242,9 @@ def test_a_fallback_profile_with_missing_language_clears_the_authentication_fail
         return {"audio": {"en"}, "subtitles": set()} if request.get("profile") == "alt" else None
 
     def download(payload, run=None):
-        raise sync.JobFailed("authentication failed", cause="401 Unauthorized", error_code="AUTH_FAILED")
+        raise sync.JobFailed(
+            "authentication failed", cause="401 Unauthorized [SERVER_DRAINING]", error_code="AUTH_FAILED"
+        )
 
     monkeypatch.setattr(sync, "tracks_on_service", tracks)
     monkeypatch.setattr(sync, "run_job_retrying", download)
@@ -5840,7 +5873,7 @@ def test_a_track_at_a_standard_height_keeps_that_class_however_wide_it_is():
         and quality.eq_height({"width": 1920, "height": 960}) == 1080
     )
     assert (
-        quality.eq_height({"width": 1918, "height": 802}) == 1080
+        quality.eq_height({"width": 1918, "height": 802}) == 1080  # Apple's 1078 at 16:9 is within 2% of 1080.
         and quality.eq_height({"width": 3840, "height": 1920}) == 2160
     )
     assert (
@@ -5892,7 +5925,6 @@ def test_a_ladder_takes_widescreen_tracks_by_their_16_9_height_and_its_language_
     sync.sync(config, {}, [episode(111, 2, 6)], manual=True, kind="manual")
     assert "a_lang" not in downloads[1]
     assert quality.eq_height({"width": 3840, "height": 1920}) == 2160 and quality.eq_height({"height": 720}) == 720
-    assert quality.eq_height({"width": 1918, "height": 802}) == 1080  # Apple's: 1078 at 16:9, within 2% of 1080
     assert quality.eq_height({"width": 1280, "height": 534}) == 720 and quality.eq_height({"height": 900}) == 900
     assert quality.first_language(["pt-BR", "pt"], [{"language": "pt-PT"}, {"language": "pt-BR"}]) == "pt-BR"
 
@@ -7146,7 +7178,7 @@ def test_the_import_catch_all_follows_the_series_notification_setting(tmp_path, 
 def test_an_import_sonarr_does_not_answer_is_asked_again(tmp_path, monkeypatch):
     # Sonarr busy moving another big file: the import's answer times out. Asked again, a minute apart (here none);
     # an import it did all the same is not asked twice; one it never answers fails after IMPORT_ASKS
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
@@ -7305,7 +7337,7 @@ def test_import_follows_its_original_connection_when_settings_change(tmp_path, m
 def test_one_import_at_a_time(tmp_path, monkeypatch):
     # Three downloads ending together: their imports go one after the other, never several big files at once
     import threading, time
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = load(tmp_path, monkeypatch)
     out = tmp_path / "downloader-111-S02E05"
@@ -7724,6 +7756,14 @@ def test_downloads_waiting_for_a_slot_go_in_the_order_they_came(tmp_path, monkey
     assert order == ["first", "a", "b", "c"]
 
 
+class _SlotRun:
+    def __init__(self, batch, n):
+        self.card, self.id = {"batch": batch}, f"{batch}-{n}"
+
+    def say(self, text):
+        pass
+
+
 def test_a_job_keeps_its_slot_so_picks_run_whole_in_order(tmp_path, monkeypatch):
     # By mj23au (#10): Downloads at once 1 and Season 1, then Season 2, picked as two jobs: all of Season 1 first,
     # not the two taking turns; a job paused between episodes lets the next one through
@@ -7733,16 +7773,9 @@ def test_a_job_keeps_its_slot_so_picks_run_whole_in_order(tmp_path, monkeypatch)
     monkeypatch.setitem(sync.SETTINGS, "downloads_at_once", 1)
     order = []
 
-    class Run:
-        def __init__(self, batch, n):
-            self.card, self.id = {"batch": batch}, f"{batch}-{n}"
-
-        def say(self, text):
-            pass
-
     def job(batch, episodes, pause_after=None):
         for n in range(1, episodes + 1):
-            with sync.download_slot("", Run(batch, n)):
+            with sync.download_slot("", _SlotRun(batch, n)):
                 order.append(f"{batch}{n}")
                 time.sleep(0.05)
             if n == pause_after:
@@ -7782,25 +7815,16 @@ def test_a_job_keeps_its_slot_so_picks_run_whole_in_order(tmp_path, monkeypatch)
 def test_two_jobs_taking_two_servers_in_opposite_order_do_not_wait_on_each_other(tmp_path, monkeypatch):
     # Downloads at once 1: job X holds the main server and asks for "b", job Y holds "b" and asks for the main one;
     # a job waiting in one line gives back its idle slot on the other server (#45)
-    import threading
-
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setitem(sync.SETTINGS, "downloads_at_once", 1)
     both_hold = threading.Barrier(2)
     done = []
 
-    class Run:
-        def __init__(self, batch, n):
-            self.card, self.id = {"batch": batch}, f"{batch}-{n}"
-
-        def say(self, text):
-            pass
-
     def job(batch, first, second):
-        with sync.download_slot(first, Run(batch, 1)):
+        with sync.download_slot(first, _SlotRun(batch, 1)):
             pass  # its episode ends; the job still holds the slot, as the next episode may use it
         both_hold.wait(2)
-        with sync.download_slot(second, Run(batch, 2)):
+        with sync.download_slot(second, _SlotRun(batch, 2)):
             done.append(batch)
         sync.release_job(batch)
 
@@ -7825,16 +7849,9 @@ def test_picks_keep_their_order_whichever_is_ready_to_download_first(tmp_path, m
     monkeypatch.setitem(sync.SETTINGS, "downloads_at_once", 1)
     order = []
 
-    class Run:
-        def __init__(self, batch, n):
-            self.card, self.id = {"batch": batch}, f"{batch}-{n}"
-
-        def say(self, text):
-            pass
-
     def job(batch, ready_after):
         time.sleep(ready_after)  # checking the service before the download
-        with sync.download_slot("", Run(batch, 1)):
+        with sync.download_slot("", _SlotRun(batch, 1)):
             order.append(batch)
             time.sleep(0.1)
         sync.release_job(batch)
@@ -7866,8 +7883,6 @@ def test_a_job_stays_downloading_while_any_of_its_downloads_runs(tmp_path, monke
 def test_a_waiting_job_gives_back_a_slot_once_its_last_download_there_ends(tmp_path, monkeypatch):
     # J holds A, downloading, and waits for B, which K holds while it waits for A: once J's download on A ends, J
     # must give A back, or neither job ever goes on (#45)
-    import threading
-
     sync = load(tmp_path, monkeypatch)
     sync.SETTINGS["downloads_at_once"] = 1
     j_waits = threading.Event()
@@ -8656,7 +8671,7 @@ def test_a_full_library_folder_stops_its_series_downloads(tmp_path, monkeypatch)
 def test_an_import_sonarr_said_it_did_but_moved_nothing_is_asked_once_more(tmp_path, monkeypatch):
     # By mj23au (#10): Sonarr's database locked mid-import: its command ends "completed", the file is still in the
     # folder, the episode keeps its old file. Asked once more; not when the file has gone; never a third time
-    from downstream.web.sonarr import FakeSonarr
+    from tests.web.fake_sonarr import FakeSonarr
 
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setattr(sync, "IMPORT_RETRY_WAIT", 0)
@@ -8847,8 +8862,6 @@ def test_a_series_that_names_its_cdm_is_not_refused_for_want_of_one(tmp_path, mo
 def test_a_sync_ending_keeps_the_slot_its_batchs_other_sync_still_uses(tmp_path, monkeypatch):
     # a retry with another Replace choice runs beside its job under the same batch: the first to end frees nothing
     # the other still holds, and an episode it queues under the paused batch shows paused
-    import threading
-
     sync = load(tmp_path, monkeypatch)
     run = type("Run", (), {"card": {"batch": "J"}, "id": "r", "say": lambda self, text: None})()
     downloading, done = threading.Event(), threading.Event()
@@ -8928,8 +8941,6 @@ def test_a_run_keeps_its_slot_while_it_waits_to_try_again(tmp_path, monkeypatch)
 def test_two_syncs_of_one_batch_waiting_for_a_full_server_both_get_in(tmp_path, monkeypatch):
     # both wait while another job holds the server: once the first takes the batch's slot, the second shares it
     # (#114: the first sync no longer frees it while the second is counted, so a second wait would be forever)
-    import threading
-
     sync = load(tmp_path, monkeypatch)
     sync.SETTINGS["downloads_at_once"] = 1
     run = lambda batch, rid: type("Run", (), {"card": {"batch": batch}, "id": rid, "say": lambda self, text: None})()
@@ -8974,8 +8985,6 @@ def test_two_syncs_of_one_batch_waiting_for_a_full_server_both_get_in(tmp_path, 
 
 def test_a_retry_stopped_while_it_waited_does_not_start_once_its_batch_gets_in(tmp_path, monkeypatch):
     # Stop pressed on it in Activity, then its sibling takes the batch's slot before it wakes: it ends, stopped
-    import threading
-
     sync = load(tmp_path, monkeypatch)
     sync.SETTINGS["downloads_at_once"] = 1
     run = lambda batch, rid: type("Run", (), {"card": {"batch": batch}, "id": rid, "say": lambda self, text: None})()
@@ -9744,20 +9753,13 @@ def test_a_job_that_lent_its_slot_on_one_server_downloads_its_next_episode_on_an
     sync = load(tmp_path, monkeypatch)
     monkeypatch.setitem(sync.SETTINGS, "downloads_at_once", 1)
 
-    class Run:
-        def __init__(self, batch, n):
-            self.card, self.id = {"batch": batch}, f"{batch}-{n}"
-
-        def say(self, text):
-            pass
-
     sync.number_job("job1")
     sync.slot_line["X"] = [
         "job1",
         "job1",
     ]  # its kept place, and another sync of the job waiting there
     sync.lent["job1"] = "X"
-    with sync.download_slot("Y", Run("job1", 2)):
+    with sync.download_slot("Y", _SlotRun("job1", 2)):
         assert sync.slot_jobs["Y"] == ["job1"]
     assert sync.slot_line["X"] == ["job1"] and "job1" not in sync.lent  # the other sync still waits
     sync.release_job("job1")
@@ -10954,6 +10956,32 @@ def test_download_wire_response_controls_attempt_persistence(tmp_path, monkeypat
         assert str(refusal.value).strip()
         assert store.get_job(batch).children[0].attempt_job_id is None
         run.finish("failed", str(refusal.value))
+
+
+def test_follow_job_retries_non_retryable_server_draining_poll(tmp_path, monkeypatch):
+    sync = load(tmp_path, monkeypatch)
+    fake = FakeEngine(services=SERVICES, config=EngineConfig(dl={}, cdm={}))
+    polls = iter(
+        [
+            EngineError(
+                APIErrorCode.SERVER_DRAINING,
+                "server is draining",
+                retryable=False,
+            ),
+            {"status": "completed", "output_files": ["ok.mkv"]},
+        ]
+    )
+
+    def get_job(*_args, **_kwargs):
+        result = next(polls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    fake.on_call("jobs.get", get_job)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+
+    assert sync.follow_job(fake.sync(), {}, None, poll=0, job_id="old") == ["ok.mkv"]
 
 
 @pytest.mark.parametrize(

@@ -58,7 +58,7 @@ serve:
     If `api_secret` is not set and you do **not** pass `--no-key`, `downstream-dl serve` refuses to start and raises an error. Treat the secret like a password. Anyone who has it can queue downloads on your machine.
 
 !!! tip "Disabling auth for local testing"
-    `--no-key` turns authentication off entirely: the server allows every request and ignores the `X-Secret-Key` header. This is convenient for a throwaway local test, but never put a `--no-key` server on a network you do not fully trust.
+    For a local test, start the server with `--no-key` and omit `X-Secret-Key`. A key listed in `serve.users` still applies that user's permissions. Anyone can omit the header, so use this mode only on a trusted, isolated network.
 
 ---
 

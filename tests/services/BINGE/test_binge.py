@@ -29,6 +29,8 @@ from langcodes import Language
 from downstream.downloader.core.manifests import DASH
 from downstream.downloader.core.service import Service
 from downstream.downloader.core.session import MaxRetriesError, RnetSession, session as core_session
+from downstream.downloader.core.config import config
+from downstream.downloader.core.title_cacher import TitleCacher
 from downstream.downloader.core.titles import Movie
 from downstream.downloader.core.tracks import Tracks
 from downstream.downloader.core.utilities import resolve_sort_langs
@@ -141,6 +143,25 @@ def fake_jwt(**claims: object) -> str:
     return f"header.{payload}.signature"
 
 
+def fake_pairing(paired_token: str, *, timeout: int = 900) -> type:
+    class FakePairing:
+        code = "session-id"
+        approval_url = "https://binge.com.au/signin/device/session-id"
+        expires_in = timeout
+        interval = 5
+
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def poll(self) -> str:
+            return paired_token
+
+    return FakePairing
+
+
 def episode(asset_id: str, number: int) -> dict[str, object]:
     return {
         "AssetId": asset_id,
@@ -248,22 +269,7 @@ def test_authenticate_repairs_a_denied_private_session_by_pairing_again(
     session_file = make_session_file(tmp_path, service, token=fake_jwt(user="saved-user-id"))
     monkeypatch.setattr(Service, "authenticate", lambda *_args, **_kwargs: None)
 
-    class FakePairing:
-        code = "session-id"
-        approval_url = "https://binge.com.au/signin/device/session-id"
-        expires_in = 900
-        interval = 5
-
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        def start(self) -> None:
-            pass
-
-        def poll(self) -> str:
-            return paired_token
-
-    monkeypatch.setattr(binge_module, "DevicePairing", FakePairing)
+    monkeypatch.setattr(binge_module, "DevicePairing", fake_pairing(paired_token))
     service.wait_for_approval = lambda _prompt, poll, **_kwargs: poll()
 
     service.authenticate()
@@ -297,19 +303,7 @@ def test_authenticate_repairs_a_malformed_saved_token_by_pairing_again(
     service.observe_authentication = authentication_observations.append
     monkeypatch.setattr(Service, "authenticate", lambda *_args, **_kwargs: None)
 
-    class FakePairing:
-        code = "session-id"
-        approval_url = "https://binge.com.au/signin/device/session-id"
-        expires_in = 600
-        interval = 5
-
-        def start(self) -> None:
-            pass
-
-        def poll(self) -> str:
-            return paired_token
-
-    monkeypatch.setattr(service, "_device_pairing", lambda _session: FakePairing())
+    monkeypatch.setattr(service, "_device_pairing", fake_pairing(paired_token, timeout=600))
     service.wait_for_approval = lambda _prompt, poll, **_kwargs: poll()
 
     service.authenticate()
@@ -349,19 +343,7 @@ def test_authenticate_repairs_an_obsolete_oauth_session(
     service.config = {**CONFIG, "session_file": str(session_file)}
     monkeypatch.setattr(Service, "authenticate", lambda *_args, **_kwargs: None)
 
-    class FakePairing:
-        code = "session-id"
-        approval_url = "https://binge.com.au/signin/device/session-id"
-        expires_in = 600
-        interval = 5
-
-        def start(self) -> None:
-            pass
-
-        def poll(self) -> str:
-            return paired_token
-
-    monkeypatch.setattr(service, "_device_pairing", lambda _session: FakePairing())
+    monkeypatch.setattr(service, "_device_pairing", fake_pairing(paired_token, timeout=600))
     service.wait_for_approval = lambda _prompt, poll, **_kwargs: poll()
 
     service.authenticate()
@@ -492,19 +474,7 @@ def test_pairing_adopts_a_session_installed_while_approval_is_pending(
     service = make_service("asset", FakeSession())
     service.config = {**CONFIG, "session_file": str(session_file)}
 
-    class FakePairing:
-        code = "session-id"
-        approval_url = "https://binge.com.au/signin/device/session-id"
-        expires_in = 900
-        interval = 5
-
-        def start(self) -> None:
-            pass
-
-        def poll(self) -> str:
-            return paired_token
-
-    monkeypatch.setattr(service, "_device_pairing", lambda _session: FakePairing())
+    monkeypatch.setattr(service, "_device_pairing", fake_pairing(paired_token))
 
     def approve(_prompt: str, poll: Callable[[], str], **_kwargs: object) -> str:
         session_file.write_text(
@@ -1232,6 +1202,33 @@ def test_get_titles_movie_uses_article_id_as_playable_id() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("cached_id", "expired"), [("catalogue-id", False), ("catalogue-id", True), ("playable-id", False)]
+)
+def test_cached_movie_matches_fresh_listing(tmp_path, monkeypatch, cached_id, expired):
+    monkeypatch.setattr(config.directories, "cache", tmp_path)
+    monkeypatch.setattr(config, "title_cache_enabled", True)
+    tile = {"AssetId": "catalogue-id", "Type": "Movie", "Title": "Example", "Article": {"Id": "playable-id"}}
+    session = FakeSession()
+    session.add("GET", RAIL_URL, FakeResponse({"Tiles": [tile]}), FakeResponse(status_code=503))
+    service = make_service("catalogue-id", session)
+    service.ctx = service.current_region = service.credential = None
+    service.title_cache = TitleCacher("BINGE")
+    fresh = service.get_titles()
+    assert fresh[0].id == "playable-id"
+    fresh[0].id = cached_id
+    cache = service.title_cache.cacher.get(service.title_cache.generate_cache_key(service.title))
+    cache.set(fresh, expiration=time.time() - 60 if expired else 1800)
+    original = cache.path.read_bytes()
+
+    (movie,) = service.get_titles_cached()
+    assert movie.id == "playable-id"
+    assert service.title_cache.stats["fallbacks" if expired else "hits"] == 1
+    if not expired:
+        assert cache.path.read_bytes() == original
+        assert len(session.calls) == 1
+
+
 def show_listing_service(season_tile: dict[str, object], episode_tile: dict[str, object]) -> BINGE:
     session = FakeSession()
     session.add(
@@ -1298,7 +1295,6 @@ def test_get_tracks_adds_the_cdn_signature_and_removes_the_manifest_filter(
             "PlaybackLock": {"LockId": "lock-id", "UpdateLockIntervalSeconds": 30},
         }
     )
-    session.add("GET", PLAYBACK_URL, playback_response)
     session.add("POST", PLAYBACK_URL, playback_response)
     service = make_service("movie-id", session)
     title = Movie("movie-id", BINGE, "Example", language=None, data={})
@@ -1618,11 +1614,6 @@ def test_close_clears_the_lease_even_when_lease_cleanup_raises() -> None:
     assert lease.closes == 1
 
 
-# ---------------------------------------------------------------------------
-# search() — the binge-specific discovery index (no login needed)
-# ---------------------------------------------------------------------------
-
-
 def search_item(asset_id: str, item_type: str, title: object, synopsis: object = None) -> dict[str, object]:
     return {
         "Id": asset_id,
@@ -1814,22 +1805,7 @@ def pair_with_a_failing_store(
         session_file = make_session_file(tmp_path, service, token=fake_jwt(user="saved-user-id"))
     monkeypatch.setattr(Service, "authenticate", lambda *_args, **_kwargs: None)
 
-    class FakePairing:
-        code = "session-id"
-        approval_url = "https://binge.com.au/signin/device/session-id"
-        expires_in = 900
-        interval = 5
-
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        def start(self) -> None:
-            pass
-
-        def poll(self) -> str:
-            return paired_token
-
-    monkeypatch.setattr(binge_module, "DevicePairing", FakePairing)
+    monkeypatch.setattr(binge_module, "DevicePairing", fake_pairing(paired_token))
     service.wait_for_approval = lambda _prompt, poll, **_kwargs: poll()
     store = {"fails": True}
     write = session_files._write_private_json
@@ -2037,8 +2013,6 @@ def test_session_token_adopts_a_token_another_run_stored_before_expiry(tmp_path:
 def test_request_json_reports_lock_contention_instead_of_an_expired_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Review follow-up: a 401 retry that cannot take the session lock must say so, not report an
-    # expired session and send the user to re-import a valid one.
     monkeypatch.setattr(session_files, "SESSION_LOCK_TIMEOUT_SECONDS", 0.2)
     session = FakeSession()
     session.add("GET", PLAYBACK_URL, FakeResponse({}, status_code=401))

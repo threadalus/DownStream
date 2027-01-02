@@ -1304,8 +1304,6 @@ class RnetSession:
         if data is not None:
             if isinstance(data, dict):
                 kwargs["form"] = list(data.items())
-            elif isinstance(data, (str, bytes)):
-                kwargs["body"] = data
             else:
                 kwargs["body"] = data
 

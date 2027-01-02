@@ -318,14 +318,10 @@ export function useQualityTracker({
     return new Set(seasons.filter((n) => !settled(n)));
   }, [ready, episodes, probe, searched, listing, cached]);
 
-  const refresh = (query?: string) => {
-    loadServices(query);
-  };
-
   return {
     listing,
     availability: cached,
-    refresh,
+    refresh: loadServices,
     refreshing,
     availabilityError,
     probeError,
@@ -338,13 +334,13 @@ export function useQualityTracker({
     check() {
       setChecked(true);
       if (!config.service && !config.sources?.length) {
-        refresh('?refresh=1');
+        loadServices('?refresh=1');
         return;
       }
       void fetchQualities(!unchecked.size);
       // That asks for the match's listing alone. A failure saved for a service stands until it is asked again.
       const again = [...new Set(failed.map((row) => row.service))].join(',');
-      refresh(again ? `?refresh=1&service=${again}` : '?cached=1');
+      loadServices(again ? `?refresh=1&service=${again}` : '?cached=1');
     },
     probe,
     onProbeChecked,

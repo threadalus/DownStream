@@ -1,18 +1,30 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import {
+  memo,
+  startTransition,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type SyntheticEvent,
 } from 'react';
 import { isManaged } from '../series/seriesHelpers';
 import { isSeriesWithId, type ConfigSnapshot } from '../../api/index';
 import { useAppRuntime, useAppState } from '../../app/index';
-import { isConfigConflictError, stateQueryOptions, useConfigUnit, type ConfigSaveExtra } from '../../query/index';
+import {
+  isConfigConflictError,
+  stateQueryOptions,
+  unlessAskedAhead,
+  upgradeGroupsQueryOptions,
+  useConfigUnit,
+  type ConfigSaveExtra,
+  type UpgradeGroupsPayload,
+} from '../../query/index';
 import {
   Banner,
   FailedScreen,
@@ -33,20 +45,19 @@ import {
   UPGRADE_TOGGLES,
   deleteLadderText,
   fetchProfileTemplates,
-  fetchUpgradeGroups,
   ladderOf,
   normStep,
   renamedUnits,
   stepLabel,
   toggleOn,
   usedBy,
+  usedByEach,
   type ProfilesScreenProps,
   type QualityLadder,
   type QualityScreenProps,
   type QualityStep,
   type SeriesItem,
   type TemplatesPayload,
-  type UpgradeGroupsPayload,
 } from './types';
 
 interface SeasonDraftRow {
@@ -67,6 +78,8 @@ interface QualityFormState {
 }
 
 const EMPTY_GROUPS: UpgradeGroupsPayload = { groups: [], none: [] };
+/** More series rows than the tallest screen shows. The rest follow once these are on the screen. */
+const FIRST_ROWS = 16;
 let nextSeasonRowId = 1;
 
 function initQualityForm(
@@ -114,6 +127,11 @@ function initQualityForm(
     series_upgrades,
     series_seasons,
   };
+}
+
+function sameSeasons(a: Record<string, string>, b: Record<string, string | undefined>): boolean {
+  const seasons = Object.keys(a);
+  return seasons.length === Object.keys(b).length && seasons.every((season) => a[season] === b[season]);
 }
 
 function computeQualityEdits(
@@ -181,7 +199,7 @@ function computeQualityEdits(
         seasons[row.season] = row.ladder;
       }
     }
-    if (JSON.stringify(seasons) !== JSON.stringify(u.season_ladders ?? {})) {
+    if (!sameSeasons(seasons, u.season_ladders ?? {})) {
       patch['season_ladders'] = seasons;
     }
     const nextLadder = form.series_ladders[k] ?? '';
@@ -697,6 +715,138 @@ function LadderEditor({
   );
 }
 
+interface SeriesRow {
+  readonly key: string;
+  readonly title: string;
+  readonly poster: string | null | undefined;
+  /** What applies while the series has no priority of its own. */
+  readonly inherited: string | null;
+  readonly inheritLabel: string;
+}
+
+type EditForm = (update: (form: QualityFormState) => QualityFormState) => void;
+
+interface SeriesQualityRowProps {
+  readonly row: SeriesRow;
+  readonly ladder: string;
+  readonly upgrades: boolean;
+  readonly seasons: readonly SeasonDraftRow[] | undefined;
+  /** Shared by every list of choices, so an edit compares one reference instead of each option. */
+  readonly ladderOptions: ReactNode;
+  readonly onEdit: EditForm;
+}
+
+function editSeasons(onEdit: EditForm, key: string, update: (rows: SeasonDraftRow[]) => SeasonDraftRow[]): void {
+  onEdit((form) => ({
+    ...form,
+    series_seasons: { ...form.series_seasons, [key]: update(form.series_seasons[key] ?? []) },
+  }));
+}
+
+const SeriesQualityRow = memo(function SeriesQualityRow({
+  row,
+  ladder,
+  upgrades,
+  seasons,
+  ladderOptions,
+  onEdit,
+}: SeriesQualityRowProps) {
+  const { key, title, poster, inherited, inheritLabel } = row;
+  const seasonsRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <div className="cell lead serrow">
+      <span className={`thumb mini${poster ? '' : ' none'}`} aria-hidden={poster ? undefined : 'true'}>
+        {poster ? <SafeImage src={poster} alt="" decoding="async" loading="lazy" /> : <Icon name="series" />}
+      </span>
+      <div>
+        <div className="t ell">{title}</div>
+        {inherited !== null ? <div className="s ell">{inherited}</div> : null}
+        <div className="ser-ctl">
+          <select
+            className="field inline"
+            aria-label={`Quality Priority for ${title}`}
+            data-ser={key}
+            value={ladder}
+            onChange={(e) => {
+              const val = e.target.value;
+              onEdit((form) => ({ ...form, series_ladders: { ...form.series_ladders, [key]: val } }));
+            }}
+          >
+            <option value="">{inheritLabel}</option>
+            {ladderOptions}
+          </select>
+          <label className="chk">
+            <input
+              className="tick sm"
+              type="checkbox"
+              data-up={key}
+              checked={upgrades}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                onEdit((form) => ({ ...form, series_upgrades: { ...form.series_upgrades, [key]: checked } }));
+              }}
+            />
+            <span>
+              Upgrades<span className="sr"> for {title}</span>
+            </span>
+          </label>
+        </div>
+        <details>
+          <summary>Season overrides</summary>
+          <div data-seasons={key} ref={seasonsRef}>
+            {(seasons ?? []).map((season) => (
+              <div className="cell" key={season.id}>
+                <input
+                  type="number"
+                  min={0}
+                  max={99999}
+                  aria-label="Season number"
+                  className="field inline"
+                  value={season.season}
+                  onChange={(e) => {
+                    e.target.setCustomValidity('');
+                    const number = e.target.value;
+                    editSeasons(onEdit, key, (rows) =>
+                      rows.map((r) => (r.id === season.id ? { ...r, season: number } : r)));
+                  }}
+                />
+                <select
+                  className="field inline"
+                  aria-label="Season profile"
+                  value={season.ladder}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    editSeasons(onEdit, key, (rows) =>
+                      rows.map((r) => (r.id === season.id ? { ...r, ladder: val } : r)));
+                  }}
+                >
+                  <option value="">Same as Series</option>
+                  {ladderOptions}
+                </select>
+              </div>
+            ))}
+          </div>
+          <button
+            className="btn sm"
+            type="button"
+            data-season={key}
+            onClick={() => {
+              const added: SeasonDraftRow = { id: nextSeasonRowId++, season: '', ladder: '' };
+              editSeasons(onEdit, key, (rows) => [...rows, added]);
+              queueMicrotask(() => {
+                const inputs = seasonsRef.current?.querySelectorAll<HTMLInputElement>('input[type="number"]');
+                inputs?.item(inputs.length - 1).focus();
+              });
+            }}
+          >
+            Add Season
+          </button>
+        </details>
+      </div>
+    </div>
+  );
+});
+
 interface QualityAndProfilesViewProps {
   ladder?: string | undefined;
   profiles: boolean;
@@ -707,8 +857,9 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const runtime = useAppRuntime();
   const navigate = useNavigate();
   const { state: appState } = useAppState();
-  const configUnit = useConfigUnit<QualityFormState>(runtime);
-  const { save: saveUnit, clearSaveError, resetDraft, refetch: refetchConfig } = configUnit;
+  const refetchOnMount = unlessAskedAhead(runtime.queryClient);
+  const configUnit = useConfigUnit<QualityFormState>(runtime, { refetchOnMount });
+  const { save: saveUnit, edit: editDraft, clearSaveError, resetDraft, refetch: refetchConfig } = configUnit;
   const baseId = useId();
 
   const needsTemplates = profiles || Boolean(ladder) || Boolean(preset);
@@ -730,7 +881,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
       : { routeKey, active: false };
 
   const qRefusedRef = useRef<HTMLDivElement | null>(null);
-  const seasonListRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const qFormRef = useRef<HTMLFormElement | null>(null);
   const mountedRef = useRef(true);
 
   const listPath = profiles ? '/settings/profiles' : '/settings/quality';
@@ -739,7 +890,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   const backLabel = ladder || preset ? screenTitle : profiles ? 'Settings' : 'Downloads';
 
   const stateQuery = useQuery({ ...stateQueryOptions(runtime.http), queryFn: ({ signal }) => runtime.fetchState(signal), enabled: appState === undefined, retry: false, refetchOnWindowFocus: false });
-  const groupsQuery = useQuery({ queryKey: ['upgrades', 'groups'] as const, queryFn: ({ signal }) => fetchUpgradeGroups(runtime.http, signal), enabled: needsGroups, retry: false, staleTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false });
+  const groupsQuery = useQuery({ ...upgradeGroupsQueryOptions(runtime.http), enabled: needsGroups, retry: false, refetchOnMount, refetchOnWindowFocus: false });
   const templatesMutation = useMutation({ mutationFn: () => fetchProfileTemplates(runtime.http) });
   const { data: templatesData, error: templatesError, isPending: templatesPending, mutate: loadTemplates, mutateAsync: loadTemplatesAsync, reset: resetTemplates } = templatesMutation;
 
@@ -824,6 +975,63 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
     [config, managedSeries, needsTemplates, servicesList],
   );
   const activeForm = configUnit.draft ?? serverForm;
+
+  const latestForm = useRef(activeForm);
+  useLayoutEffect(() => {
+    latestForm.current = activeForm;
+  }, [activeForm]);
+  const setQForm = useCallback<EditForm>((update) => {
+    if (!latestForm.current) return;
+    latestForm.current = update(latestForm.current);
+    clearSaveError();
+    editDraft(latestForm.current);
+  }, [clearSaveError, editDraft]);
+
+  const savedLadders = config?.quality_ladders;
+  const ladderUses = useMemo(
+    () => (config ? usedByEach(config, (savedLadders ?? []).map((l) => l.name), svc) : []),
+    [config, savedLadders, svc],
+  );
+  const ladderOptions = useMemo(
+    () => (savedLadders ?? []).map(({ name }) => <option key={name} value={name}>{name}</option>),
+    [savedLadders],
+  );
+  const choices = useMemo(
+    () => [<option key="off" value="off">Off</option>, ...ladderOptions],
+    [ladderOptions],
+  );
+  const seriesRows = useMemo<SeriesRow[]>(() => {
+    if (!config || needsTemplates) return [];
+    return managedSeries.map((s) => {
+      const key = String(s.tvdbId);
+      const u = config.series?.[key] ?? {};
+      return {
+        key,
+        title: s.title,
+        poster: s.poster,
+        inherited: u.ladder ? null : ladderOf(config, u) || 'Off',
+        inheritLabel: !u.service || (u.sources?.length ?? 0) > 1
+          ? 'Same as Service / Default'
+          : `Same as ${svc(u.service)}`,
+      };
+    });
+  }, [config, managedSeries, needsTemplates, svc]);
+  const [allRows, setAllRows] = useState(false);
+  const rowsReady = seriesRows.length > 0;
+  useEffect(() => {
+    if (!rowsReady) return;
+    // Once the first rows are painted. Any sooner and drawing the rest can hold that frame back.
+    let timer = 0;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        startTransition(() => { setAllRows(true); });
+      }, 0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [rowsReady]);
 
   const qEditsResult = useMemo(() => {
     if (!activeForm || !config) {
@@ -985,19 +1193,6 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
   }
 
   const form = activeForm ?? initQualityForm(config, servicesList, managedSeries);
-  const setQForm = (updater: (prev: QualityFormState | null) => QualityFormState) => {
-    clearSaveError();
-    configUnit.edit(updater(configUnit.draft ?? null));
-  };
-  const ladderNames: Array<readonly [string, string]> = ladders.map((l) => [
-    l.name,
-    l.name,
-  ]);
-  const choicesWith = (inheritLabel: string): Array<readonly [string, string]> => [
-    ['', inheritLabel],
-    ['off', 'Off'],
-    ...ladderNames,
-  ];
   const titlesById = new Map<number, string>(seriesList.map((s) => [s.tvdbId, s.title]));
   const titleOf = (id: number) => titlesById.get(id) ?? String(id);
   const qSaving = configUnit.isSaving;
@@ -1009,7 +1204,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
       return;
     }
     if (qEditsResult.duplicateSeasonTvdb !== null) {
-      const container = seasonListRefs.current[qEditsResult.duplicateSeasonTvdb];
+      const container = qFormRef.current?.querySelector(`[data-seasons="${qEditsResult.duplicateSeasonTvdb}"]`);
       const inputs = [...(container?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? [])];
       const seen = new Set<string>();
       for (const inp of inputs) {
@@ -1106,6 +1301,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
 
       <form
         id="f-quality"
+        ref={qFormRef}
         noValidate
         inert={qSaving}
         onSubmit={(e) => {
@@ -1117,13 +1313,13 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
             <section aria-labelledby="q-l">
               <div className="sec">
                 <h2 id="q-l">
-                  Quality Priorities <span className="n num">{ladderNames.length}</span>
+                  Quality Priorities <span className="n num">{ladders.length}</span>
                 </h2>
               </div>
               {ladders.length > 0 ? (
                 <div className="ladders">
                   {ladders.map((l, idx) => {
-                    const u = usedBy(config, l.name, svc);
+                    const u = ladderUses[idx] ?? [];
                     return (
                       <Link
                         className="lad"
@@ -1184,10 +1380,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                           placeholder={zero || undefined}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setQForm((prev) => ({
-                              ...(prev ?? form),
-                              numbers: { ...(prev ?? form).numbers, [key]: val },
-                            }));
+                            setQForm((prev) => ({ ...prev, numbers: { ...prev.numbers, [key]: val } }));
                           }}
                         />
                         <span className="unit">{unit}</span>
@@ -1206,10 +1399,7 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                       checked={Boolean(form.toggles[key])}
                       onChange={(e) => {
                         const checked = e.target.checked;
-                        setQForm((prev) => ({
-                          ...(prev ?? form),
-                          toggles: { ...(prev ?? form).toggles, [key]: checked },
-                        }));
+                        setQForm((prev) => ({ ...prev, toggles: { ...prev.toggles, [key]: checked } }));
                       }}
                     />
                   </label>
@@ -1233,15 +1423,11 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                     value={form.quality_ladder}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setQForm((prev) => ({ ...(prev ?? form), quality_ladder: val }));
+                      setQForm((prev) => ({ ...prev, quality_ladder: val }));
                     }}
                   >
                     <option value="">None</option>
-                    {ladderNames.map(([val, lbl]) => (
-                      <option key={val} value={val}>
-                        {lbl}
-                      </option>
-                    ))}
+                    {ladderOptions}
                   </select>
                 </div>
                 <div className="fcell">
@@ -1253,14 +1439,11 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                     value={form.movie_quality_ladder}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setQForm((prev) => ({ ...(prev ?? form), movie_quality_ladder: val }));
+                      setQForm((prev) => ({ ...prev, movie_quality_ladder: val }));
                     }}
                   >
-                    {choicesWith('Same as TV Default').map(([val, lbl]) => (
-                      <option key={val} value={val}>
-                        {lbl}
-                      </option>
-                    ))}
+                    <option value="">Same as TV Default</option>
+                    {choices}
                   </select>
                 </div>
               </div>
@@ -1281,17 +1464,11 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                           value={form.service_ladders[tag] ?? ''}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setQForm((prev) => ({
-                              ...(prev ?? form),
-                              service_ladders: { ...(prev ?? form).service_ladders, [tag]: val },
-                            }));
+                            setQForm((prev) => ({ ...prev, service_ladders: { ...prev.service_ladders, [tag]: val } }));
                           }}
                         >
-                          {choicesWith('Same as Default').map(([val, lbl]) => (
-                            <option key={val} value={val}>
-                              {lbl}
-                            </option>
-                          ))}
+                          <option value="">Same as Default</option>
+                          {choices}
                         </select>
                       </div>
                     ))}
@@ -1305,159 +1482,17 @@ function QualityAndProfilesView({ ladder, profiles, preset }: QualityAndProfiles
                     Series
                   </h3>
                   <div className="group" role="group" aria-labelledby="q-se">
-                    {managedSeries.map((s) => {
-                      const k = String(s.tvdbId);
-                      const u = config.series?.[k] ?? {};
-                      const eff = ladderOf(config, u);
-                      const inheritLabel =
-                        (!u.service || (u.sources?.length ?? 0) > 1)
-                          ? 'Same as Service / Default'
-                          : `Same as ${svc(u.service ?? '')}`;
-                      const seasonRows = form.series_seasons[k] ?? [];
-
-                      return (
-                        <div className="cell lead serrow" key={k}>
-                          <span
-                            className={`thumb mini${s.poster ? '' : ' none'}`}
-                            aria-hidden={s.poster ? undefined : 'true'}
-                          >
-                            {s.poster ? <SafeImage src={s.poster} alt="" decoding="async" loading="lazy" /> : <Icon name="series" />}
-                          </span>
-                          <div>
-                            <div className="t ell">{s.title}</div>
-                            {!u.ladder ? <div className="s ell">{eff || 'Off'}</div> : null}
-                            <div className="ser-ctl">
-                              <select
-                                className="field inline"
-                                aria-label={`Quality Priority for ${s.title}`}
-                                data-ser={k}
-                                value={form.series_ladders[k] ?? ''}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setQForm((prev) => ({
-                                    ...(prev ?? form),
-                                    series_ladders: { ...(prev ?? form).series_ladders, [k]: val },
-                                  }));
-                                }}
-                              >
-                                {choicesWith(inheritLabel).map(([val, lbl]) => (
-                                  <option key={val} value={val}>
-                                    {lbl}
-                                  </option>
-                                ))}
-                              </select>
-                              <label className="chk">
-                                <input
-                                  className="tick sm"
-                                  type="checkbox"
-                                  data-up={k}
-                                  checked={Boolean(form.series_upgrades[k])}
-                                  onChange={(e) => {
-                                    const checked = e.target.checked;
-                                    setQForm((prev) => ({
-                                      ...(prev ?? form),
-                                      series_upgrades: {
-                                        ...(prev ?? form).series_upgrades,
-                                        [k]: checked,
-                                      },
-                                    }));
-                                  }}
-                                />
-                                <span>
-                                  Upgrades<span className="sr"> for {s.title}</span>
-                                </span>
-                              </label>
-                            </div>
-                            <details>
-                              <summary>Season overrides</summary>
-                              <div
-                                data-seasons={k}
-                                ref={(el) => {
-                                  seasonListRefs.current[k] = el;
-                                }}
-                              >
-                                {seasonRows.map((row) => (
-                                  <div className="cell" key={row.id}>
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={99999}
-                                      aria-label="Season number"
-                                      className="field inline"
-                                      value={row.season}
-                                      onChange={(e) => {
-                                        e.target.setCustomValidity('');
-                                        const nextSeason = e.target.value;
-                                        setQForm((prev) => ({
-                                          ...(prev ?? form),
-                                          series_seasons: {
-                                            ...(prev ?? form).series_seasons,
-                                            [k]: ((prev ?? form).series_seasons[k] ?? []).map((r) =>
-                                              r.id === row.id ? { ...r, season: nextSeason } : r,
-                                            ),
-                                          },
-                                        }));
-                                      }}
-                                    />
-                                    <select
-                                      className="field inline"
-                                      aria-label="Season profile"
-                                      value={row.ladder}
-                                      onChange={(e) => {
-                                        const nextLadder = e.target.value;
-                                        setQForm((prev) => ({
-                                          ...(prev ?? form),
-                                          series_seasons: {
-                                            ...(prev ?? form).series_seasons,
-                                            [k]: ((prev ?? form).series_seasons[k] ?? []).map((r) =>
-                                              r.id === row.id ? { ...r, ladder: nextLadder } : r,
-                                            ),
-                                          },
-                                        }));
-                                      }}
-                                    >
-                                      {choicesWith('Same as Series').map(([val, lbl]) => (
-                                        <option key={val} value={val}>
-                                          {lbl}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                ))}
-                              </div>
-                              <button
-                                className="btn sm"
-                                type="button"
-                                data-season={k}
-                                onClick={() => {
-                                  const newRow: SeasonDraftRow = {
-                                    id: nextSeasonRowId++,
-                                    season: '',
-                                    ladder: '',
-                                  };
-                                  setQForm((prev) => ({
-                                    ...(prev ?? form),
-                                    series_seasons: {
-                                      ...(prev ?? form).series_seasons,
-                                      [k]: [...((prev ?? form).series_seasons[k] ?? []), newRow],
-                                    },
-                                  }));
-                                  queueMicrotask(() => {
-                                    const container = seasonListRefs.current[k];
-                                    const inputs = container?.querySelectorAll<HTMLInputElement>(
-                                      'input[type="number"]',
-                                    );
-                                    inputs?.item(inputs.length - 1).focus();
-                                  });
-                                }}
-                              >
-                                Add Season
-                              </button>
-                            </details>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {(allRows ? seriesRows : seriesRows.slice(0, FIRST_ROWS)).map((row) => (
+                      <SeriesQualityRow
+                        key={row.key}
+                        row={row}
+                        ladder={form.series_ladders[row.key] ?? ''}
+                        upgrades={Boolean(form.series_upgrades[row.key])}
+                        seasons={form.series_seasons[row.key]}
+                        ladderOptions={choices}
+                        onEdit={setQForm}
+                      />
+                    ))}
                   </div>
                 </>
               ) : null}

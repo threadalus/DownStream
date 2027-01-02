@@ -89,7 +89,7 @@ Under the integrated server, an API key can do DRM licensing only through a CDM 
 
 ### Disabling authentication
 
-The `--no-key` flag turns authentication off entirely. The server allows every request, ignores `X-Secret-Key`, and needs no API key in your configuration.
+With `--no-key`, clients can leave out `X-Secret-Key`. The server treats an unlisted key like a missing header. A key listed in `serve.users` keeps that user's permissions. Anyone can omit the header, so those permissions cannot protect a server running in this mode.
 
 ```bash
 downstream-dl serve --no-key

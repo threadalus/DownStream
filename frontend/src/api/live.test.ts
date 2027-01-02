@@ -3,13 +3,13 @@ import {
   LIVE_BACKOFF_MAX_MS,
   LIVE_STREAM_URL,
   createLiveController,
-  type DocumentVisibilityLike,
   type EventSourceLike,
   type EventSourceMessageLike,
   type LiveConnectionState,
   type OnlineWindowLike,
 } from './live';
 import { createSessionController } from './session';
+import { FakeVisibilityDocument } from './testHelpers';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -41,25 +41,6 @@ class FakeEventSource implements EventSourceLike {
   }
 }
 
-class FakeVisibilityDocument implements DocumentVisibilityLike {
-  hidden = false;
-  private readonly listeners = new Set<() => void>();
-
-  addEventListener(_type: 'visibilitychange', listener: () => void): void {
-    this.listeners.add(listener);
-  }
-
-  removeEventListener(_type: 'visibilitychange', listener: () => void): void {
-    this.listeners.delete(listener);
-  }
-
-  setHidden(next: boolean): void {
-    this.hidden = next;
-    for (const listener of [...this.listeners]) {
-      listener();
-    }
-  }
-}
 
 class FakeOnlineWindow implements OnlineWindowLike {
   online = true;
@@ -97,6 +78,26 @@ function activitySession(fetchImpl: typeof fetch) {
 }
 
 describe('session-scoped live SSE and counts controller', () => {
+  it('tells listeners about counts only when one changes', async () => {
+    const base = { running: 1, queued: 2, approvals: [], audio_questions: 0, unread: 3 };
+    const answers = [base, { ...base, approvals: [] }, { ...base, unread: 4 }];
+    const { session, live } = activitySession(vi.fn<typeof fetch>().mockImplementation(() =>
+      Promise.resolve(jsonResponse(answers.shift()))));
+    const heard = vi.fn();
+    live.subscribeCounts(heard);
+
+    await live.askCounts();
+    const held = live.getCounts();
+    await live.askCounts();
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(live.getCounts()).toBe(held);
+    await live.askCounts();
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(live.getCounts()?.unread).toBe(4);
+    live.dispose();
+    session.dispose();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });

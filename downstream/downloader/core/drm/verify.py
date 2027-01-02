@@ -125,10 +125,10 @@ def entry_kid(data: bytes, kind: bytes, entry: int, end: int) -> UUID | None:
         boxes = list(walk(data, entry + fields, end))
         if not any(box_kind == b"sinf" for box_kind, _, _ in boxes):
             continue
-        for box_kind, body, _ in boxes:
+        for box_kind, body, box_end in boxes:
             if box_kind in TENC:
                 # CENC isProtected and the last byte of the PIFF AlgorithmID share this offset; both are 0 for clear
-                return UUID(bytes=data[body + 8 : body + 24]) if data[body + 6] else None
+                return UUID(bytes=data[body + 8 : body + 24]) if box_end - body >= 24 and data[body + 6] else None
         return None
     return None
 
