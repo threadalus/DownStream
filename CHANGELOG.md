@@ -6,6 +6,14 @@ Every change worth knowing, newest first. The format follows
 
 ## [Unreleased]
 
+## [2.6.21] - 2027-01-02
+
+### Changed
+
+- Catch Up, the Schedule, Upgrades, Stats, Movies and Activity load faster, most of all with a large library or a long history. (#1160)
+- Keeping several tabs open no longer multiplies the work the server does for live downloads. (#1160)
+- DownStream no longer rewrites the whole Sonarr calendar to disk when nothing in it changed. (#1160)
+
 ## [2.6.20] - 2027-01-02
 
 ### Changed
