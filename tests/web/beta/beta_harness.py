@@ -1142,7 +1142,11 @@ def offsite(page, server, **settings):
     )
 
 
-DROPPED_BY_THE_SERVER = {("settings", "downloader_temp_dir")}  # check_settings drops it on every save (web.py)
+DROPPED_BY_THE_SERVER = {
+    ("settings", "downloader_temp_dir"),  # check_settings drops it on every save (web.py)
+    ("settings", "spoiler_free"),
+    ("series", 900001, "spoiler_free"),
+}
 
 
 def rich(data: Path) -> dict:

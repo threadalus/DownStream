@@ -28,7 +28,7 @@ from downstream.web.files import PRIVATE, file_stamp, write_atomic
 log = logging.getLogger("downstream.web.config_store")
 
 _DICT_SECTIONS = frozenset({"settings", "auth", "defaults", "service_defaults", "series", "movies", "notifications"})
-_LIST_SECTIONS = frozenset({"tmdb_countries", "hidden_series", "quality_ladders", "scoring_rules"})
+_LIST_SECTIONS = frozenset({"hidden_series", "quality_ladders", "scoring_rules"})
 
 
 class ConfigCorruptError(RuntimeError):
@@ -121,7 +121,6 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "download_from": "",
     "download_to": "",
     "download_window_bursts": False,
-    "spoiler_free": False,
     "subs_accept": "",
     "debug": False,
     "download_only": False,
@@ -662,7 +661,7 @@ class ConfigStore:
         *,
         ladders_fn: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
-        """Return the full normalized 10-key web config dictionary."""
+        """Return the full normalized web config dictionary."""
         return self._normalize(self.read_copy(), ladders_fn or self._ladders_fn)
 
     def read_normalized_readonly(
@@ -694,7 +693,6 @@ class ConfigStore:
             val = config.get(key)
             return val if isinstance(val, Mapping) else {}
 
-        tmdb_countries = config.get("tmdb_countries")
         hidden_series = config.get("hidden_series")
         return {
             "settings": _as_dict("settings"),
@@ -704,9 +702,6 @@ class ConfigStore:
             "series": _as_dict("series"),
             "movies": _as_dict("movies"),  # kept through every save of the page, as series are
             "notifications": _as_dict("notifications"),
-            "tmdb_countries": tmdb_countries
-            if isinstance(tmdb_countries, (list, tuple)) and tmdb_countries
-            else [self.load_settings(config)["country"]],
             "hidden_series": hidden_series if isinstance(hidden_series, (list, tuple)) else [],
             "quality_ladders": quality_ladders,
             **({"scoring_rules": config["scoring_rules"]} if "scoring_rules" in config else {}),

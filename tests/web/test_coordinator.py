@@ -1773,13 +1773,13 @@ def test_isolated_inbox_webhook_terminal_and_null_card_resilience(tmp_path: Path
             ).json()
             assert marked_a["unread"] == 0
 
-            # /api/probe/{tvdb} and /api/notifications/sent are isolated per coordinator.
+            # /api/probe/{tvdb} is isolated per coordinator.
             probe_a = await (await client_a.get("/api/probe/6001", cookies=cookies_a)).json()
             probe_b = await (await client_b.get("/api/probe/6001", cookies=cookies_b)).json()
             assert probe_a is not None and probe_a["title"] == "show-iso-a"
             assert probe_b is None
 
-            # Quiet-hours notification written via sync.notify() is seen by /api/notifications/sent and flushed by send_held().
+            # Quiet-hours notification written via sync.notify() is held on that coordinator and flushed by send_held().
             local_now = datetime.now(ZoneInfo("Australia/Melbourne"))
             quiet_from = (local_now - timedelta(hours=1)).strftime("%H:%M")
             quiet_to = (local_now + timedelta(hours=1)).strftime("%H:%M")
@@ -1790,14 +1790,16 @@ def test_isolated_inbox_webhook_terminal_and_null_card_resilience(tmp_path: Path
                     "Queued A",
                     "Body A",
                 )
-            sent_a = await (await client_a.get("/api/notifications/sent", cookies=cookies_a)).json()
-            sent_b = await (await client_b.get("/api/notifications/sent", cookies=cookies_b)).json()
-            assert sent_a["held"] == 1
-            assert sent_b["held"] == 0
+            held_a_path = coord_a.data_path(sync.HELD_FILE.name)
+            held_b_path = coord_b.data_path(sync.HELD_FILE.name)
+            held_a = json.loads(held_a_path.read_text()) if held_a_path.exists() else []
+            held_b = json.loads(held_b_path.read_text()) if held_b_path.exists() else []
+            assert len(held_a) == 1
+            assert held_b == []
             with sync.on_coordinator(coord_a):
                 sync.send_held({"success": True})
-            sent_a_after = await (await client_a.get("/api/notifications/sent", cookies=cookies_a)).json()
-            assert sent_a_after["held"] == 0
+            held_a_after = json.loads(held_a_path.read_text()) if held_a_path.exists() else []
+            assert held_a_after == []
 
             # Terminal streams coord_a's log, never default's log.
             origin = f"http://{client_a.host}:{client_a.port}"

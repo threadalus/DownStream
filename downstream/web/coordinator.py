@@ -76,10 +76,6 @@ def _register_default_migrators(db: state_db.StateDB, *, runs_dir: Path | None =
         state_db.SERVICE_LISTS_STORE,
         _make_checked_cache_migrator(state_db.SERVICE_LISTS_STORE, "service_lists.json"),
     )
-    db.register_migrator(
-        state_db.TMDB_NETWORKS_STORE,
-        _make_checked_cache_migrator(state_db.TMDB_NETWORKS_STORE, "tmdb_networks.json"),
-    )
 
     def _migrate_movies(target: state_db.StateDB) -> None:
         try:

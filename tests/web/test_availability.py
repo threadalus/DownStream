@@ -485,10 +485,10 @@ def test_probe_series_availability_timeout_slot_contention_and_failure_isolation
     assert "Context failed" in iso["BINGE"]["error"] and "hunter2" not in iso["BINGE"]["error"]
 
 
-# ---- compute_season_winners (Ryan's exact FBI scenario) ----
+# ---- recompute_availability_view (Ryan's exact FBI scenario) ----
 
 
-def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
+def test_recompute_availability_view_fbi_scenario_and_dynamic_recomputation():
     stan_4k_quality = quality.extract_season_quality(
         _parts(
             [
@@ -550,12 +550,12 @@ def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
         },
     ]
 
-    winners = availability.compute_season_winners(
+    winners = availability.recompute_availability_view(
         service_results,
         ladder=FOUR_K_LADDER,
         show=None,
         config=FBI_CONFIG,
-    )
+    )["winners"]
 
     # S1-S6: Stan 4K DV beats 1080p ATVP, PMTP, Binge.
     for season in range(1, 7):
@@ -583,36 +583,35 @@ def test_compute_season_winners_fbi_scenario_and_dynamic_recomputation():
     assert winners["9"]["alternatives"] == []
 
     # Switching ladder to 1080p dynamically recomputes via cached `tracks`: ATVP now wins S1-S6 on priority!
-    recomputed_1080 = availability.compute_season_winners(
+    recomputed_1080 = availability.recompute_availability_view(
         service_results,
         ladder=TEN_EIGHTY_LADDER,
         show=None,
         config=FBI_CONFIG,
-    )
+    )["winners"]
     for season in range(1, 7):
         assert recomputed_1080[str(season)]["service"] == "ATVP"
         assert recomputed_1080[str(season)]["step"] == 1
         assert recomputed_1080[str(season)]["reason"] == "Higher priority"
 
     # Filtered to configured sources only (STAN + BINGE).
-    configured_only = availability.compute_season_winners(
-        service_results,
+    configured_only = availability.recompute_availability_view(
+        [row for row in service_results if row["service"] in {"STAN", "BINGE"}],
         ladder=FOUR_K_LADDER,
         show=None,
         config=FBI_CONFIG,
-        only_services=["STAN", "BINGE"],
-    )
+    )["winners"]
     assert configured_only["1"]["service"] == "STAN"
     assert configured_only["7"]["service"] == "BINGE"
     assert configured_only["7"]["reason"] == "Only available source"
 
     # With no ladder active, resolution + HDR still outrank service priority, and priority breaks ties.
-    no_ladder = availability.compute_season_winners(
+    no_ladder = availability.recompute_availability_view(
         service_results,
         ladder=None,
         show=None,
         config=FBI_CONFIG,
-    )
+    )["winners"]
     assert no_ladder["1"]["service"] == "STAN"
     assert no_ladder["1"]["step"] is None
     assert no_ladder["1"]["reason"] == "Higher quality (2160p HEVC DV)"
@@ -946,7 +945,7 @@ def test_probe_service_availability_track_auth_error_marks_needs_auth_and_keeps_
         track_calls.append(rep_key)
         raise EngineError(APIErrorCode.AUTH_FAILED, "Playback cookies expired for https://user:secret@stan.com.au")
 
-    row = availability.probe_service_availability(
+    row = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan", "has_search": True},
         {"tvdbId": 349422, "title": "FBI", "year": 2018},
         ladder=FOUR_K_LADDER,
@@ -954,7 +953,7 @@ def test_probe_service_availability_track_auth_error_marks_needs_auth_and_keeps_
         list_titles_fn=lambda ps: _episode_list({1: 10, 2: 8, 3: 6}),
         list_tracks_fn=list_tracks_auth_fail,
         title_key_fn=_simple_title_key,
-    )
+    )[0]
     assert row["status"] == "needs_auth"
     assert "Playback cookies expired" in row["error"]
     assert "secret" not in row["error"]
@@ -964,12 +963,12 @@ def test_probe_service_availability_track_auth_error_marks_needs_auth_and_keeps_
     assert len(track_calls) == 1
 
     # Excluded from winners while status == "needs_auth".
-    winners = availability.compute_season_winners(
+    winners = availability.recompute_availability_view(
         [row],
         ladder=FOUR_K_LADDER,
         show=None,
         config=FBI_CONFIG,
-    )
+    )["winners"]
     assert winners == {}
 
 
@@ -1462,7 +1461,7 @@ def test_probe_service_records_probed_at_and_source_url_for_all_statuses():
     )
 
     # 1. Pre-auth needs_auth (attached)
-    row_preauth = availability.probe_service_availability(
+    row_preauth = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan", "_needs_auth": True},
         serie,
         existing_source={"service": "STAN", "title": "https://stan/fbi"},
@@ -1470,26 +1469,26 @@ def test_probe_service_records_probed_at_and_source_url_for_all_statuses():
         list_titles_fn=lambda ps: [],
         list_tracks_fn=lambda ps, ep: [],
         **common,
-    )
+    )[0]
     assert row_preauth["status"] == "needs_auth"
     assert row_preauth["probed_at"] == fixed_now.isoformat()
     assert row_preauth["source_url"] == "https://stan/fbi"
 
     # 2. not_found (unattached)
-    row_not_found = availability.probe_service_availability(
+    row_not_found = availability.probe_service_availability_rows(
         {"tag": "ATVP", "name": "Apple TV+"},
         serie,
         search_fn=lambda t, q: [],
         list_titles_fn=lambda ps: [],
         list_tracks_fn=lambda ps, ep: [],
         **common,
-    )
+    )[0]
     assert row_not_found["status"] == "not_found"
     assert row_not_found["probed_at"] == fixed_now.isoformat()
     assert row_not_found["source_url"] == ""
 
     # 3. error (attached)
-    row_error = availability.probe_service_availability(
+    row_error = availability.probe_service_availability_rows(
         {"tag": "PMTP", "name": "Paramount+"},
         serie,
         existing_source={"service": "PMTP", "title": "https://pmtp/fbi"},
@@ -1497,26 +1496,26 @@ def test_probe_service_records_probed_at_and_source_url_for_all_statuses():
         list_titles_fn=lambda ps: (_ for _ in ()).throw(RuntimeError("Upstream 503")),
         list_tracks_fn=lambda ps, ep: [],
         **common,
-    )
+    )[0]
     assert row_error["status"] == "error"
     assert row_error["probed_at"] == fixed_now.isoformat()
     assert row_error["source_url"] == "https://pmtp/fbi"
 
     # 4. empty (unattached)
-    row_empty = availability.probe_service_availability(
+    row_empty = availability.probe_service_availability_rows(
         {"tag": "BINGE", "name": "Binge"},
         serie,
         search_fn=lambda t, q: [{"id": "b1", "title": "FBI", "url": "https://binge/fbi"}],
         list_titles_fn=lambda ps: [],
         list_tracks_fn=lambda ps, ep: [],
         **common,
-    )
+    )[0]
     assert row_empty["status"] == "empty"
     assert row_empty["probed_at"] == fixed_now.isoformat()
     assert row_empty["source_url"] == ""
 
     # 5. found (attached)
-    row_found = availability.probe_service_availability(
+    row_found = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         existing_source={"service": "STAN", "title": "https://stan/fbi"},
@@ -1526,7 +1525,7 @@ def test_probe_service_records_probed_at_and_source_url_for_all_statuses():
             [{"height": 2160, "width": 3840, "codec": "HEVC", "range": "DV", "bitrate": 16000}]
         ),
         **common,
-    )
+    )[0]
     assert row_found["status"] == "found"
     assert row_found["probed_at"] == fixed_now.isoformat()
     assert row_found["source_url"] == "https://stan/fbi"
@@ -1566,17 +1565,17 @@ def test_apple_catalogs_probe_separately_and_keep_both_rows_on_refresh():
     assert calls == [("ATVP", "FBI"), *per_offer, *per_offer]
 
     offers[:] = [{**owned, "catalog": "subscription"}]
-    stream = availability.probe_service_availability(svc, serie, **params)
-    cached = availability.probe_service_availability(svc, serie, cached_row=stream, **params)
+    stream = availability.probe_service_availability_rows(svc, serie, **params)[0]
+    cached = availability.probe_service_availability_rows(svc, serie, cached_row=stream, **params)[0]
     assert "display_service" not in cached
 
     offers[:] = [{"title": "Other", "id": "other"}, {**hit, "catalog": " iTunes "}]
-    purchase = availability.probe_service_availability(svc, serie, **params)
+    purchase = availability.probe_service_availability_rows(svc, serie, **params)[0]
     assert (purchase["service"], purchase["display_service"], purchase["name"]) == ("ATVP", "ITUNES", "iTunes")
     offers[:] = []
-    refreshed = availability.probe_service_availability(
+    refreshed = availability.probe_service_availability_rows(
         svc, serie, existing_source={"title": hit["url"]}, cached_row=rows[1], **params
-    )
+    )[0]
     assert (refreshed["display_service"], refreshed["name"], refreshed["label"]) == ("ITUNES", "iTunes", owned["label"])
 
 
@@ -2076,7 +2075,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         return _parts([{"height": 1080, "width": 1920, "codec": "AVC", "range": "SDR", "bitrate": 9000}])
 
     # 1. Delta probe at t_3d skips search_fn and skips list_tracks for S1 only.
-    row = availability.probe_service_availability(
+    row = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2088,7 +2087,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=t0.isoformat(),
         force_tracks=False,
         now=t_3d,
-    )
+    )[0]
     assert search_calls == []
     assert track_calls == ["S02E06", "S03E04", "S04E02", "S05E02", "S06E01", "S07E05"]
     assert row["label"] == "2018 · Purchase"
@@ -2101,7 +2100,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
 
     # 2. At t_8d (>7d past t0), S1's quality TTL expires and list_tracks runs for S1 too.
     track_calls.clear()
-    row_expired = availability.probe_service_availability(
+    row_expired = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2113,7 +2112,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=t_3d.isoformat(),
         force_tracks=False,
         now=t_8d,
-    )
+    )[0]
     assert track_calls == ["S01E05"]
     assert row_expired["seasons"]["1"]["quality_probed_at"] == t_8d.isoformat()
 
@@ -2132,7 +2131,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         return _episode_list({1: 5})
 
     track_calls.clear()
-    row_fb = availability.probe_service_availability(
+    row_fb = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2144,7 +2143,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=t0.isoformat(),
         force_tracks=False,
         now=t_3d,
-    )
+    )[0]
     assert fallback_searches == ["FBI"]
     assert fallback_urls == ["https://stan.com.au/show/fbi", "https://stan.com.au/show/fbi-new"]
     assert row_fb["url"] == "https://stan.com.au/show/fbi-new"
@@ -2154,7 +2153,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
     # 4. Cached URL returning empty list also falls back to search_fn.
     fallback_searches.clear()
     fallback_urls.clear()
-    row_empty_fb = availability.probe_service_availability(
+    row_empty_fb = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2169,13 +2168,13 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=t0.isoformat(),
         force_tracks=False,
         now=t_3d,
-    )
+    )[0]
     assert fallback_searches == ["FBI"]
     assert row_empty_fb["url"] == "https://stan.com.au/show/fbi-new"
 
     # 5. Cached URL raising an auth error immediately returns needs_auth without calling search_fn.
     fallback_searches.clear()
-    row_auth_fail = availability.probe_service_availability(
+    row_auth_fail = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2187,12 +2186,12 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=t0.isoformat(),
         force_tracks=False,
         now=t_3d,
-    )
+    )[0]
     assert row_auth_fail["status"] == "needs_auth"
     assert fallback_searches == []
 
     # 6. Cached URL raising non-auth error + fallback search finding no match returns status="error" (not "not_found").
-    row_transient_no_match = availability.probe_service_availability(
+    row_transient_no_match = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2204,12 +2203,12 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=t0.isoformat(),
         force_tracks=False,
         now=t_3d,
-    )
+    )[0]
     assert row_transient_no_match["status"] == "error"
     assert "Upstream 503" in row_transient_no_match["error"]
 
     # 7. Non-auth list_tracks error on a changed sample preserves prior quality for display but keeps it eligible for retry.
-    row_track_err = availability.probe_service_availability(
+    row_track_err = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2221,7 +2220,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=t_3d.isoformat(),
         force_tracks=False,
         now=t_3d + timedelta(days=1),
-    )
+    )[0]
     assert row_track_err["status"] == "found"
     assert row_track_err["seasons"]["1"]["episodes"] == 6
     assert row_track_err["seasons"]["1"]["sample_episode"] == "S01E06"
@@ -2230,7 +2229,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
 
     # Next delta refresh (still within 7d TTL and same S01E06) MUST retry list_tracks and clear quality_stale.
     track_calls.clear()
-    row_track_recovered = availability.probe_service_availability(
+    row_track_recovered = availability.probe_service_availability_rows(
         {"tag": "STAN", "name": "Stan"},
         serie,
         ladder=FOUR_K_LADDER,
@@ -2242,7 +2241,7 @@ def test_probe_service_per_season_track_delta_and_unattached_url_reuse():
         cached_checked=(t_3d + timedelta(days=1)).isoformat(),
         force_tracks=False,
         now=t_3d + timedelta(days=2),
-    )
+    )[0]
     assert track_calls == ["S01E06"]
     assert row_track_recovered["seasons"]["1"]["quality"]["video"] == "1080p AVC SDR"
     assert "quality_stale" not in row_track_recovered["seasons"]["1"]

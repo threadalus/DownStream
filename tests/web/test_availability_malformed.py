@@ -90,10 +90,8 @@ def _rows() -> list[dict[str, Any]]:
 
 def _results(rows: list[dict[str, Any]], mode: str) -> tuple[dict, dict]:
     ladder, config = LADDERS[mode]
-    return (
-        availability.compute_season_winners(rows, ladder=ladder, show=SHOW, config=config),
-        availability.recompute_availability_view(rows, ladder=ladder, show=SHOW, config=config),
-    )
+    view = availability.recompute_availability_view(rows, ladder=ladder, show=SHOW, config=config)
+    return view["winners"], view
 
 
 def _set(data: Any, path: tuple, value: Any) -> None:

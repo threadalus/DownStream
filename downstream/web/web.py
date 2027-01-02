@@ -33,7 +33,7 @@ import unicodedata
 import weakref
 import zlib
 import zoneinfo
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext, suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -932,7 +932,6 @@ def _dump_config_preserving_comments(path: Path, config: dict) -> str:
                     "series",
                     "movies",
                     "notifications",
-                    "tmdb_countries",
                     "hidden_series",
                     "quality_ladders",
                     "scoring_rules",
@@ -2174,8 +2173,6 @@ def normalise_title_entry(
             "none",
         ):  # absent: every notification, as the settings say
             out["notify"] = show["notify"]
-        if isinstance(show.get("spoiler_free"), bool):  # absent: the settings say
-            out["spoiler_free"] = show["spoiler_free"]
         if isinstance(show.get("download_only"), bool):  # absent: the settings say
             out["download_only"] = show["download_only"]
         if ladder := check_ladder_name(show.get("ladder"), ladders, str(key)):
@@ -2249,7 +2246,6 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
         notifications,
         [t["url"] for t in sonarr_sync.notification_targets(previous["notifications"])],
     )
-    countries = [c for c in body.get("tmdb_countries") or [] if re.fullmatch(r"[A-Z]{2}", c)]
     service_defaults = {}
     routed = eligibility.worker_routed_services(previous)
     for service, levels in (body.get("service_defaults") or {}).items():
@@ -2301,7 +2297,6 @@ def checked_config(body: dict, previous: dict, known: dict | None) -> dict:
             "quiet": check_quiet(notifications.get("quiet")),
             "events": {k: bool((notifications.get("events") or {}).get(k, True)) for k in EVENTS},
         },
-        "tmdb_countries": countries or [sonarr_sync.load_settings(previous)["country"]],
         "hidden_series": previous["hidden_series"],  # saved at once by hide_series, never by Save
         "movies": films,
         **({"scoring_rules": rules} if rules or "scoring_rules" in previous else {}),
@@ -3089,7 +3084,6 @@ def check_settings(body: dict, previous: dict) -> dict:
     if bool(settings["download_from"]) != bool(settings["download_to"]):
         raise web.HTTPBadRequest(text="Set both a start and an end time for the download window, or neither")
     settings["download_window_bursts"] = body.get("download_window_bursts") is True
-    settings["spoiler_free"] = body.get("spoiler_free") is True
     settings["download_only"] = body.get("download_only") is True
     hook = str(body.get("after_download_url") or "").strip()
     if hook and not URL.fullmatch(hook):
@@ -3212,7 +3206,7 @@ async def monitor_title(request):
     coord = _coordinator(request)
     movie = "tmdb" in request.match_info
     external = _parse_positive_int_id(request.match_info["tmdb" if movie else "tvdb"])
-    episode = _parse_positive_int_id(request.match_info["episode_id"]) if "episode_id" in request.match_info else None
+    episode = None if movie else _parse_positive_int_id(request.match_info["episode_id"])
     stale = "This title changed. Reload before changing monitoring."
 
     shelves = request.app.get(catalogue.SHELVES)
@@ -3233,22 +3227,21 @@ async def monitor_title(request):
         return radarr.monitor_movie(url, key, row, desired)
 
     def update_tv():
+        episode_id = _parse_positive_int_id(request.match_info["episode_id"])
         client = sonarr_sync._sonarr_client(coord)
         series = client.series(target, identity)
         if series.get("id") != identity or series.get("tvdbId") != external:
             raise web.HTTPConflict(text=stale)
-        row = client.episode(target, episode) if episode else series
+        row = client.episode(target, episode_id)
         if (
-            (episode and (row.get("id") != episode or row.get("seriesId") != identity))
+            row.get("id") != episode_id
+            or row.get("seriesId") != identity
             or row.get("monitored") is not expected
             or coord.sonarr_target().connection_key != target.connection_key
         ):
             raise web.HTTPConflict(text=stale)
-        if episode:
-            result = client.monitor_episode(target, episode, desired)
-            coord.broadcast_episodes_cache.clear(identity)
-        else:
-            result = client.monitor_series(target, identity, desired)
+        result = client.monitor_episode(target, episode_id, desired)
+        coord.broadcast_episodes_cache.clear(identity)
         client.invalidate_series_cache()
         return result
 
@@ -3271,11 +3264,8 @@ async def monitor_title(request):
             await cache.read(target, identity, refresh=True)
             if shelf:
                 await shelf.set_monitored(source, identity)
-        elif shelf and not episode:
-            if not movie and desired and (cache := request.app.get(episode_cache.CACHE)):
-                await cache.invalidate(target, identity)
-            revision = None if movie else episode_cache.version({**result, "tvdbId": external})
-            await shelf.set_monitored(source, identity, desired, episode_version=revision)
+        elif shelf:
+            await shelf.set_monitored(source, identity, desired)
     except sonarr.SONARR_ERRORS as exc:
         raise web.HTTPBadGateway(text="Could not refresh monitoring. Reload and try again.") from exc
     return web.json_response({"monitored": desired})
@@ -3627,21 +3617,6 @@ async def test_notification(request):
     return web.json_response({"results": [{"ok": not r["error"], "error": r["error"]} for r in results]})
 
 
-async def sent_notifications(request):
-    coord = _coordinator(request)
-    sent_file = coord.data_path(sonarr_sync.SENT_FILE.name)
-    held_file = coord.data_path(sonarr_sync.HELD_FILE.name)
-    return web.json_response(
-        {
-            "sent": read_json(sent_file, []),
-            "held": len(read_json(held_file, [])),
-        }
-    )
-
-
-TMDB_NETWORKS_STORE = state_db.TMDB_NETWORKS_STORE
-
-
 def _checked_updated_at(entry: object) -> str:
     return str(entry.get("checked") or "") if isinstance(entry, Mapping) else ""
 
@@ -3673,36 +3648,6 @@ def _ensure_cache_migrated(db: state_db.StateDB, store: str, legacy_path: Path) 
             value_filter=lambda v: isinstance(v, dict),
         ),
     )
-
-
-def _read_tmdb_networks(
-    keys: Sequence[str] | None = None,
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> dict[str, dict[str, object]]:
-    db, scoped_store, legacy_path = _cache_target(TMDB_NETWORKS_STORE, target)
-    try:
-        _ensure_cache_migrated(db, scoped_store, legacy_path)
-        entries = db.get_cache_entries(scoped_store, keys)
-    except OSError as error:
-        print(f"Could not read {TMDB_NETWORKS_STORE}: {type(error).__name__}", flush=True)
-        return {}
-    return {k: v for k, v in entries.items() if isinstance(v, dict)}
-
-
-def _write_tmdb_networks(
-    batch: Mapping[str, Mapping[str, object]],
-    target: JobCoordinator | state_db.StateDB | Path | None = None,
-) -> bool:
-    if not batch:
-        return True
-    db, scoped_store, legacy_path = _cache_target(TMDB_NETWORKS_STORE, target)
-    try:
-        _ensure_cache_migrated(db, scoped_store, legacy_path)
-        db.set_cache_entries(scoped_store, batch, updated_at_fn=_checked_updated_at)
-        return True
-    except OSError as error:
-        print(f"Could not update {TMDB_NETWORKS_STORE}: {type(error).__name__}", flush=True)
-        return False
 
 
 AVAILABILITY_STORE = state_db.AVAILABILITY_STORE
@@ -6941,7 +6886,6 @@ BACKUP_KEYS = (
     "series",
     "movies",
     "notifications",
-    "tmdb_countries",
     "hidden_series",
     "quality_ladders",
     "scoring_rules",
@@ -6959,7 +6903,6 @@ def backup_problem(data) -> str | None:
         "series": dict,
         "movies": dict,
         "notifications": dict,
-        "tmdb_countries": list,
         "hidden_series": list,
         "quality_ladders": list,
         "scoring_rules": list,
@@ -9318,223 +9261,6 @@ async def calendar(request):
         return [d for d in out if d]
 
     return web.json_response(await asyncio.to_thread(on_coordinator, coord, described))
-
-
-NETWORKS_DAYS = 7
-
-
-def logo_url(path: str | None) -> str | None:
-    return f"https://image.tmdb.org/t/p/w92{path}" if path else None
-
-
-def tmdb_network(tmdb_id: int) -> dict:
-    """The original broadcaster of a series, as listed by TMDB."""
-    r = requests.get(
-        f"https://api.themoviedb.org/3/tv/{tmdb_id}",
-        params={"api_key": tmdb_key()},
-        timeout=15,
-    )
-    r.raise_for_status()
-    data = r.json()
-    first = (data.get("networks") or [{}])[0]
-    return {
-        "name": first.get("name"),
-        "logo": logo_url(first.get("logo_path")),
-        "network_country": first.get("origin_country") or "",
-    }
-
-
-NETWORKS_FLUSH_DELAY = 0.05  # seconds to collect nearby completions before writing the cache batch
-NETWORKS_RETRY_DELAY = 30.0
-NETWORKS_RETRY_MAX_DELAY = 300.0
-TMDB_CONCURRENCY = 8
-
-
-class _NetworkLookups:
-    def __init__(self, coordinator: JobCoordinator | None = None) -> None:
-        self._coordinator_ref: weakref.ref[JobCoordinator] | None = (
-            weakref.ref(coordinator) if coordinator is not None else None
-        )
-        self.limit = asyncio.Semaphore(TMDB_CONCURRENCY)
-        self.inflight: dict[int, asyncio.Task[tuple[int, dict | None]]] = {}
-        self.pending: dict[str, dict] = {}
-        self.flush_task: asyncio.Task[None] | None = None
-        self.flush_stopping = asyncio.Event()
-        self.writes = 0
-
-    def _coordinator(self) -> JobCoordinator | None:
-        if self._coordinator_ref is None:
-            return sonarr_sync.current_coordinator()
-        return self._coordinator_ref()
-
-    async def read_cache(self, keys: Sequence[str] | None = None) -> dict:
-        coord = self._coordinator()
-        if coord is None:
-            return {}
-        while True:
-            writes = self.writes
-            cache = await asyncio.to_thread(_read_tmdb_networks, keys, coord)
-            # A snapshot taken before a flush can outlive the pending entries it is missing.
-            if writes == self.writes:
-                if not self.pending:
-                    return cache
-                if keys is None:
-                    return cache | self.pending
-                overlay = {str(k): self.pending[str(k)] for k in keys if str(k) in self.pending}
-                return cache | overlay if overlay else cache
-
-    def start_flush(self) -> None:
-        if self.pending and (self.flush_task is None or self.flush_task.done()):
-            self.flush_task = asyncio.create_task(self.flush(NETWORKS_FLUSH_DELAY))
-
-    async def flush(self, delay: float) -> None:
-        coord = self._coordinator()
-        if coord is None:
-            return
-        next_delay = delay
-        retry_delay = NETWORKS_RETRY_DELAY
-        while self.pending:
-            if next_delay:
-                with suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(self.flush_stopping.wait(), timeout=next_delay)
-                    return
-            batch = self.pending.copy()
-            try:
-                saved = await asyncio.to_thread(_write_tmdb_networks, batch, coord)
-            except Exception as error:
-                print(
-                    f"TMDB network cache write failed: {type(error).__name__}",
-                    flush=True,
-                )
-                saved = False
-            if not saved:
-                if self.flush_stopping.is_set():
-                    return
-                next_delay = retry_delay
-                retry_delay = min(retry_delay * 2, NETWORKS_RETRY_MAX_DELAY)
-                continue
-            self.writes += 1
-            for key, entry in batch.items():
-                # A lookup may have replaced this result while the write was in progress.
-                if self.pending.get(key) is entry:
-                    del self.pending[key]
-            next_delay = delay
-            retry_delay = NETWORKS_RETRY_DELAY
-
-    async def lookup(self, tmdb_id: int) -> tuple[int, dict | None]:
-        coord = self._coordinator()
-        if coord is None:
-            return tmdb_id, None
-        async with self.limit:
-            try:
-                with sonarr_sync.on_coordinator(coord):
-                    found = await asyncio.to_thread(tmdb_network, tmdb_id)
-                entry = {**found, "checked": datetime.now(timezone.utc).isoformat()}
-            except requests.RequestException:
-                return tmdb_id, None  # try again next time
-            except Exception as error:
-                print(
-                    f"TMDB network lookup {tmdb_id} failed: {type(error).__name__}",
-                    flush=True,
-                )
-                return tmdb_id, None
-        # Persist independently of the waiters, and don't hold a TMDB slot for disk I/O.
-        self.pending[str(tmdb_id)] = entry
-        self.start_flush()
-        return tmdb_id, entry
-
-
-_network_lookups: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop,
-    weakref.WeakKeyDictionary[JobCoordinator, _NetworkLookups],
-] = weakref.WeakKeyDictionary()
-
-
-def _get_network_lookups(
-    loop: asyncio.AbstractEventLoop,
-    coord: JobCoordinator | None = None,
-    *,
-    create: bool = True,
-) -> _NetworkLookups | None:
-    resolved = coord if coord is not None else sonarr_sync.current_coordinator()
-    by_coord = _network_lookups.get(loop)
-    if by_coord is None:
-        if not create:
-            return None
-        by_coord = weakref.WeakKeyDictionary()
-        _network_lookups[loop] = by_coord
-    lookups = by_coord.get(resolved)
-    if lookups is None and create:
-        lookups = by_coord[resolved] = _NetworkLookups(resolved)
-    return lookups
-
-
-async def flush_networks_on_cleanup(app: web.Application | None) -> AsyncIterator[None]:
-    yield
-    raw_coord = app.get("_coordinator") if isinstance(app, Mapping) else None
-    coord = raw_coord if isinstance(raw_coord, JobCoordinator) else sonarr_sync.current_coordinator()
-    by_coord = _network_lookups.get(asyncio.get_running_loop())
-    lookups = by_coord.pop(coord, None) if by_coord is not None else None
-    if lookups is not None:
-        lookups.flush_stopping.set()  # Skip any retry delay without interrupting a write already in progress.
-        inflight = tuple(lookups.inflight.values())
-        for task in inflight:
-            if not task.done():
-                task.cancel()
-        for task in inflight:
-            with suppress(asyncio.CancelledError):
-                await task
-        if lookups.flush_task is not None:
-            await lookups.flush_task
-        await lookups.flush(delay=0)
-
-
-async def networks(request):
-    """Original broadcaster metadata, cached for a week per series."""
-    coord = _coordinator(request)
-    raw_ids = [part.strip() for part in request.query.get("tmdb", "").split(",") if part.strip()]
-    ids = sorted({_parse_positive_int_id(part, "tmdb") for part in raw_ids})[:200]
-    country = coord.settings()["country"]
-    loop = asyncio.get_running_loop()
-    lookups = _get_network_lookups(loop, coord, create=True)
-    assert lookups is not None
-    cache = await lookups.read_cache([str(i) for i in ids])
-    lookups.start_flush()
-    fresh_after = (datetime.now(timezone.utc) - timedelta(days=NETWORKS_DAYS)).isoformat()
-
-    def stale(entry: dict) -> bool:
-        return entry.get("checked", "") < fresh_after or "network_country" not in entry
-
-    with sonarr_sync.on_coordinator(coord):
-        has_tmdb_key = bool(tmdb_key())
-    todo = [i for i in ids if stale(cache.get(str(i)) or {})]
-    if todo and has_tmdb_key:
-        inflight = lookups.inflight
-        tasks = []
-        for i in todo:
-            task = inflight.get(i)
-            if task is None or task.done():
-                task = asyncio.create_task(lookups.lookup(i))
-                inflight[i] = task
-                task.add_done_callback(lambda t, k=i, m=inflight: m.pop(k, None) if m.get(k) is t else None)
-            tasks.append(asyncio.shield(task))
-        results = await asyncio.gather(*tasks)
-        cache = {
-            **cache,
-            **{str(tid): data for tid, data in results if data is not None},
-        }
-    return web.json_response(
-        {
-            i: {
-                "name": cache[str(i)].get("name"),
-                "logo": cache[str(i)].get("logo"),
-                "country": country,
-                "network_country": cache[str(i)].get("network_country") or "",
-            }
-            for i in ids
-            if str(i) in cache and "name" in cache[str(i)]
-        }
-    )
 
 
 def running(coordinator: JobCoordinator | None = None) -> bool:
@@ -19484,12 +19210,10 @@ UI_ROUTES = [
     web.get("/api/movies", movie_list),
     web.put(r"/api/movies/{tmdb:\d{1,9}}", save_movie),
     web.put(r"/api/movies/{tmdb:\d{1,9}}/monitored", monitor_title),
-    web.put(r"/api/series/{tvdb:\d+}/monitored", monitor_title),
     web.put(r"/api/series/{tvdb:\d+}/episodes/{episode_id:\d+}/monitored", monitor_title),
     web.post(r"/api/movies/{tmdb:\d{1,9}}/search", search_movie),
     web.post(r"/api/movies/{tmdb:\d{1,9}}/download", download_movie),
     web.post("/api/notifications/test", test_notification),
-    web.get("/api/notifications/sent", sent_notifications),
     web.post("/api/sync", start_sync),
     web.post(sonarr_events.PATH, sonarr_webhook),
     web.post("/api/sonarr/connect", enable_sonarr_events),
@@ -19530,7 +19254,6 @@ UI_ROUTES = [
     web.get("/api/counts", counts),
     web.get("/api/runs/live", runs_live),
     web.get("/api/stats", stats),
-    web.get("/api/networks", networks),
     web.get("/api/schedule", schedule),
     web.get("/api/calendar", calendar),
     web.get("/health", health_check),
@@ -19687,7 +19410,6 @@ def _build_app_lifecycle(coordinator: JobCoordinator) -> tuple[list, list]:
         coordinator.state_db_cleanup_ctx(),
         functools.partial(artwork.lifecycle, coordinator),
         _catalogue_context(coordinator),
-        flush_networks_on_cleanup,
         stop_downloader,
         rechecks,
         stop_loops_ctx,
