@@ -56,10 +56,20 @@ def test_init_kid_reads_a_piff_tenc() -> None:
     assert cenc.init_kid(init(encv(TRACK_KID, piff=True))) == TRACK_KID
 
 
-def test_init_kid_prefers_the_ffprobe_kid(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_kid_skips_ffprobe_when_tenc_or_piff_has_a_real_kid(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_ffprobe(data: bytes) -> dict[str, Any]:
+        raise AssertionError("ffprobe must not run when tenc or PIFF already carries a real KID")
+
+    monkeypatch.setattr(cenc, "ffprobe", fail_ffprobe)
+    assert cenc.init_kid(init(encv(TRACK_KID))) == TRACK_KID
+    assert cenc.init_kid(init(encv(TRACK_KID, piff=True))) == TRACK_KID
+
+
+def test_init_kid_falls_back_to_ffprobe_when_no_real_tenc_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
     enc_key_id = base64.b64encode(OTHER_KID.bytes).decode()
     monkeypatch.setattr(cenc, "ffprobe", lambda data: {"streams": [{"tags": {"enc_key_id": enc_key_id}}]})
-    assert cenc.init_kid(init(encv(TRACK_KID))) == OTHER_KID
+    assert cenc.init_kid(init(encv(UUID(int=0)))) == OTHER_KID
+    assert cenc.init_kid(b"non-mp4-init") == OTHER_KID
 
 
 def test_init_kid_reads_the_tenc_without_ffprobe(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,7 +96,7 @@ def test_init_kid_skips_a_test_pattern_kid(placeholder: UUID, piff: bool) -> Non
 def test_init_kid_skips_a_placeholder_ffprobe_kid(monkeypatch: pytest.MonkeyPatch, placeholder: UUID) -> None:
     enc_key_id = base64.b64encode(placeholder.bytes).decode()
     monkeypatch.setattr(cenc, "ffprobe", lambda data: {"streams": [{"tags": {"enc_key_id": enc_key_id}}]})
-    assert cenc.init_kid(init(encv(TRACK_KID))) == TRACK_KID
+    assert cenc.init_kid(init(encv(UUID(int=0)))) is None
 
 
 def test_init_kid_is_none_without_a_real_kid() -> None:
