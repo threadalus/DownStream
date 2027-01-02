@@ -16,9 +16,6 @@ def fresh_web(tmp_path, monkeypatch):
     return _reload_web(tmp_path, monkeypatch)
 
 
-# ---- the bell ----
-
-
 def test_a_cookie_alert_told_again_replaces_its_line_in_the_bell_and_names_its_service(tmp_path, monkeypatch):
     web = fresh_web(tmp_path, monkeypatch)
     monkeypatch.setattr(web.sonarr_sync.PUSH, "send", lambda *a, **k: 0)
@@ -48,9 +45,6 @@ def test_a_notification_without_a_key_is_never_merged(tmp_path, monkeypatch):
     assert len(web.sonarr_sync.read_inbox()["items"]) == 2
 
 
-# ---- how many services ----
-
-
 def test_settings_counts_the_services_as_the_setup_test_does(tmp_path, monkeypatch):
     from downstream.downloader.core.engine import FakeEngine, HealthInfo
 
@@ -59,9 +53,6 @@ def test_settings_counts_the_services_as_the_setup_test_does(tmp_path, monkeypat
     fake = FakeEngine(services=listed, health=HealthInfo(status="ok", version="5.5.0"))
     web.sonarr_sync.set_engine(fake)
     assert web.downloader_health()["services"] == web.service_count(listed) == 2
-
-
-# ---- the setup's country ----
 
 
 @pytest.mark.skipif(
@@ -82,9 +73,6 @@ def test_the_setup_offers_the_time_zone_s_country_until_one_is_chosen(tmp_path, 
     first, chosen = asyncio.run(setups())
     assert first["zone_countries"]["Australia/Melbourne"] == "AU" and first["zone_countries"]["Europe/Paris"] == "FR"
     assert chosen["country"] == "GB" and "zone_countries" not in chosen
-
-
-# ---- the failing series ----
 
 
 def test_the_failing_series_can_be_asked_again_without_the_whole_state(tmp_path, monkeypatch):

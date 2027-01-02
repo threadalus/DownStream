@@ -137,9 +137,6 @@ def _read_run_cards(sync) -> list[dict]:
     return list(reversed(sync.list_run_cards()))
 
 
-# ---- Helper unit behavior ----
-
-
 def test_file_source_service_and_is_multi_source(tmp_path, monkeypatch):
     sync, _ = _reload(tmp_path, monkeypatch)
 
@@ -168,9 +165,6 @@ def test_file_source_service_and_is_multi_source(tmp_path, monkeypatch):
     )
     assert sync.is_multi_source({"sources": [{"service": "STAN", "title": "fbi"}]}) is False
     assert sync.is_multi_source(_fbi_show()) is True
-
-
-# ---- Ryan's FBI multi-service download scenario ----
 
 
 def test_fbi_download_selects_4k_stan_then_priority_atvp_then_pmtp_with_zero_duplicate_list_tracks(
@@ -247,9 +241,6 @@ def test_multi_source_absent_everywhere_finishes_unavailable_without_failure(tmp
     cards = _read_run_cards(sync)
     assert len(cards) == 1
     assert cards[0]["outcome"] == "unavailable"
-
-
-# ---- Automatic fallthrough on Missing language & download failure, and no fallthrough on cancel ----
 
 
 def test_multi_source_falls_through_on_missing_language_and_job_failure(tmp_path, monkeypatch):
@@ -334,9 +325,6 @@ def test_multi_source_cancellation_never_falls_through(tmp_path, monkeypatch):
     assert cards[0]["outcome"] == "stopped"
 
 
-# ---- Targeted service download + /api/ui/download + cdm_refusal ----
-
-
 def test_target_service_download_and_ui_endpoint_and_cdm_refusal(tmp_path, monkeypatch):
     sync, web = _reload(tmp_path, monkeypatch)
     _stub_sync_runtime(sync, tmp_path, monkeypatch)
@@ -409,9 +397,6 @@ def test_target_service_download_and_ui_endpoint_and_cdm_refusal(tmp_path, monke
     # Refused when NO attached source has a CDM
     monkeypatch.setattr(sync, "no_cdm", lambda tag, cfg=None, engine=None: f"{tag} has no CDM")
     assert web.cdm_refusal([101]) == "ATVP has no CDM"
-
-
-# ---- Multi-service probe_series, season_qualities, keep_service_list, same_listing ----
 
 
 def test_multi_service_probe_series_season_qualities_and_listing_persistence(tmp_path, monkeypatch):
@@ -521,9 +506,6 @@ def test_multi_service_probe_series_season_qualities_and_listing_persistence(tmp
 
     fewer_sources_show = {**show, "sources": show["sources"][:2]}
     assert web.same_listing(saved, fewer_sources_show, config=config) is False
-
-
-# ---- Multi-service Upgrades scanning ----
 
 
 def _file_1080p_sdr(file_id: int, service_tag: str, code: str) -> dict:
@@ -773,9 +755,6 @@ def test_multi_service_scan_upgrades_uses_per_source_service_list_to_skip_absent
     assert items[801]["service"] == "PMTP"
     assert items[801]["upgrade_reason"] == "service"
     assert items[801]["current_service"] == "BINGE"
-
-
-# ---- Regression tests for Issue #274 review findings ----
 
 
 def test_multi_source_combined_episodes_resolved_per_winning_candidate_and_fallthrough(tmp_path, monkeypatch):

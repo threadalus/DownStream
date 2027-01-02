@@ -11,7 +11,6 @@ class Events:
         TRACK_DOWNLOADED = 2
         TRACK_DECRYPTED = 3
         TRACK_REPACKED = 4
-        # Track is about to be Multiplexed into a Container
         TRACK_MULTIPLEX = 5
 
     def __init__(self) -> None:

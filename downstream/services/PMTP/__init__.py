@@ -239,7 +239,6 @@ class PMTP(Service):
                 if isinstance(raw_features, list)
                 else []
             )
-            # search api usually returns correct premium features but result for some content doesn't have correct info, check tracks of content manually.
             yield make_search_result(
                 SearchResult,
                 id_=content_url,

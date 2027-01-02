@@ -1350,7 +1350,6 @@ class DebugLogger:
             self.file_handle = None
 
 
-# Global debug logger instance
 debug_logger: DebugLogger | None = None
 
 

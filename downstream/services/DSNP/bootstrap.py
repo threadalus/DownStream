@@ -7,7 +7,7 @@ private 0600 file; the adapter then refreshes it silently on later runs.
 
 Run from the repository root on any machine with a terminal:
 
-    uv run python -m DSNP.bootstrap --output ~/.config/downstream/dsnp-session.json
+    uv run python -m downstream.services.DSNP.bootstrap --output ~/.config/downstream/dsnp-session.json
 
 A code is shown during pairing; approve it at https://www.disneyplus.com/begin
 while signed in. The output file is always written with mode 0600 outside

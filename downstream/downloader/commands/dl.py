@@ -2440,7 +2440,6 @@ class dl:
             unique_seasons = {t.season for t in titles}
             multiple_seasons = len(unique_seasons) > 1
 
-            # Build selection options
             for i, t in enumerate(titles):
                 # Insert season header only if multiple seasons exist
                 if multiple_seasons and t.season != current_season:
@@ -3112,7 +3111,6 @@ class dl:
                     if missing_fonts and sys.platform != "win32":
                         self.suggest_missing_fonts(missing_fonts)
 
-                # Handle DRM decryption BEFORE repacking (must decrypt first!)
                 drm_tracks = [track for track in title.tracks if track.drm]
                 if drm_tracks:
                     with console.status("Decrypting tracks..."):

@@ -188,7 +188,6 @@ class TitleCacher:
 
         now = datetime.now()
 
-        # Build cache entry in a format compatible with legacy methods
         if provider_name == "tmdb" and "detail" in data:
             # TMDB stores detail + external_ids at top level
             cache_entry = {

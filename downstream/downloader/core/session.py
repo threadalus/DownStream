@@ -1294,7 +1294,6 @@ class RnetSession:
 
         kwargs.setdefault("allow_redirects", self._client_kwargs.get("allow_redirects", True))
 
-        # Remove kwargs rnet doesn't understand
         read = not kwargs.pop("stream", None)
 
         data = kwargs.pop("data", None)
@@ -1404,7 +1403,6 @@ class RnetSession:
 
     def prepare_request(self, req: Request) -> Request:
         """Compatibility shim for services using prepared requests."""
-        # Merge session headers into request headers
         if req.headers:
             merged = dict(self.headers)
             merged.update(req.headers)
