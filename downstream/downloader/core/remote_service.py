@@ -668,7 +668,7 @@ def remote_service_list(server_name: str | None) -> list[dict] | None:
             if isinstance(e, RemoteError) and e.kind == APIErrorCode.AUTH_FAILED:
                 services = e.message
             else:
-                log.warning(f"Could not list the services of remote server '{server_name}': {e}")
+                log.warning(f"Could not list the services of remote server '{server_name}': {redact_secrets(str(e))}")
         with _remote_lists_meta_lock:
             if _remote_lists_generation == generation:
                 _remote_lists[server_name] = (time.monotonic(), services)

@@ -163,7 +163,9 @@ def settle(
         for kid, key in bad.items():
             drop(resolver, keys, kid)
             if kid in judged:
-                log.warning(f"{key} from {judged[kid].name} failed the pre-download check, trying other sources")
+                log.warning(
+                    f"A content key from {judged[kid].name} failed the pre-download check, trying other sources"
+                )
                 vaults.flag_bad_key(kid, key)
         if licence is None:
             raise ValueError("The content key from the vault did not decrypt the track; run again")

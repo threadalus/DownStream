@@ -670,7 +670,7 @@ class DASH:
 
         # raise, never sys.exit: this runs in a download thread, where SystemExit escapes the failure handler
         if not segments:
-            log.debug(track.url)
+            log.debug(safe_display_url(track.url))
             raise click.ClickException("Could not find a way to get segments from this MPD manifest.")
 
         if config.sample and not segment_durations and not isinstance(track, Subtitle):
